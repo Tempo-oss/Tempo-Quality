@@ -307,6 +307,9 @@
       qaStatusFilter: 'All',
       qaMonitoringFilter: 'All',
       qaQuickToggle: 'All',
+      qaFeedbackScope: 'FailedOnly', // FailedOnly | CommentsOnly | Both
+      qaMtdChartType: 'bar', // bar | horizontalBar | line | area
+      qaChartTypes: {},
       qaActiveTab: 'charts', // charts | wow | retention | coaching | validation
       qaChartLevel: 'team', // team | agent | insights
       qaTrendGranularity: 'week',
@@ -677,6 +680,27 @@
     // =========================================================================
     // 4. RAW AUDIT PARSER (EXCEL / CSV / TSV FOR T1, WINS, TECHNICAL)
     // =========================================================================
+    function getFailedAttrs(e) {
+      return (e?.failedAttributes || []).filter((f) => String(f.status || '').toLowerCase() === 'no');
+    }
+
+    function getCommentedAttrs(e) {
+      const explicit = Array.isArray(e?.commentedAttributes) ? e.commentedAttributes : [];
+      const legacy = (e?.failedAttributes || []).filter((f) => String(f.status || '').toLowerCase() !== 'no');
+      return [...explicit, ...legacy];
+    }
+
+    function getScopedAttrs(e) {
+      if (uiState.qaFeedbackScope === 'CommentsOnly') return getCommentedAttrs(e);
+      if (uiState.qaFeedbackScope === 'Both') return [...getFailedAttrs(e), ...getCommentedAttrs(e)];
+      return getFailedAttrs(e);
+    }
+
+    function setChartType(chartId, type) {
+      uiState.qaChartTypes[chartId] = type;
+      renderApp();
+    }
+
     function parseDelimitedText(text) {
       const cleaned = cleanMojibake(text);
       const firstLine = cleaned.split(/\r?\n/).find((l) => l.trim()) || '';
@@ -763,6 +787,7 @@
         const retained = /^yes$/i.test(retainedRaw) ? 'Yes' : /^no$/i.test(retainedRaw) ? 'No' : '';
 
         const failedAttributes = [];
+        const commentedAttributes = [];
         let totalOpportunities = 0;
 
         schema.attrs.forEach(([attrKey, commKey, label, category]) => {
@@ -772,13 +797,21 @@
           const isYes = /^yes$/i.test(statusVal);
           if (isYes || isNo) totalOpportunities++;
           const cleanComm = /^(na|n\/a|-|none)$/i.test(commentVal) ? '' : commentVal;
-          if (isNo || cleanComm) {
+          if (isNo) {
             failedAttributes.push({
               key: attrKey,
               label,
               category,
-              status: isNo ? 'No' : (statusVal || 'Note'),
+              status: 'No',
               comment: cleanComm || 'Marked No (no comment provided)'
+            });
+          } else if (cleanComm) {
+            commentedAttributes.push({
+              key: attrKey,
+              label,
+              category,
+              status: statusVal || 'Yes',
+              comment: cleanComm
             });
           }
         });
@@ -808,7 +841,8 @@
           week: getISOWeekKey(dateStr),
           quarter: getQuarterKey(dateStr),
           totalOpportunities: totalOpportunities || schema.attrs.length,
-          failedAttributes
+          failedAttributes,
+          commentedAttributes
         });
       }
       return evals;
@@ -1218,8 +1252,14 @@
         if (uiState.qaChannelFilter !== 'All' && e.channel !== uiState.qaChannelFilter) return false;
         if (uiState.qaStatusFilter !== 'All' && e.ticketStatus !== uiState.qaStatusFilter) return false;
         if (uiState.qaMonitoringFilter !== 'All' && e.monitoringType !== uiState.qaMonitoringFilter) return false;
-        if (uiState.qaAttrFilter !== 'All' && !e.failedAttributes.some((f) => f.label === uiState.qaAttrFilter)) return false;
-        if (uiState.qaQuickToggle === 'WithErrors' && e.failedAttributes.length === 0) return false;
+
+        const failedList = getFailedAttrs(e);
+        const commentedList = getCommentedAttrs(e);
+        const scopedList = getScopedAttrs(e);
+
+        if (uiState.qaAttrFilter !== 'All' && !scopedList.some((f) => f.label === uiState.qaAttrFilter)) return false;
+        if (uiState.qaQuickToggle === 'WithErrors' && failedList.length === 0) return false;
+        if (uiState.qaQuickToggle === 'WithComments' && commentedList.length === 0) return false;
         if (uiState.qaQuickToggle === 'Perfect100' && e.score < 100) return false;
 
         if (uiState.qaDateMode === 'Month' && uiState.qaDateValue) {
@@ -1237,7 +1277,8 @@
           const q = uiState.qaSearch.toLowerCase();
           const hay = [
             e.id, e.conversationId, e.agentName, e.takerName, e.topic, e.channel,
-            ...e.failedAttributes.map((f) => `${f.label} ${f.comment}`)
+            ...failedList.map((f) => `${f.label} ${f.comment}`),
+            ...commentedList.map((f) => `${f.label} ${f.comment}`)
           ].join(' ').toLowerCase();
           if (!hay.includes(q)) return false;
         }
@@ -1252,24 +1293,28 @@
       const target = Number(appData.config.qaTarget || 90);
 
       const allAgents = Array.from(new Set(allEvals.map((e) => e.agentName))).sort();
-      const allAttrs = Array.from(new Set(allEvals.flatMap((e) => e.failedAttributes.map((f) => f.label)))).sort();
+      const allAttrs = Array.from(new Set(allEvals.flatMap((e) => getScopedAttrs(e).map((f) => f.label)))).sort();
       const allChannels = Array.from(new Set(allEvals.map((e) => e.channel))).sort();
       const allStatuses = Array.from(new Set(allEvals.map((e) => e.ticketStatus))).sort();
       const allMonitors = Array.from(new Set(allEvals.map((e) => e.monitoringType))).sort();
       const allMonths = Array.from(new Set(allEvals.map((e) => e.month))).sort().reverse();
 
       const totalEvaluated = evals.length;
-      const failedCount = evals.reduce((s, e) => s + e.failedAttributes.length, 0);
+      const failedCount = evals.reduce((s, e) => s + getFailedAttrs(e).length, 0);
+      const commentedCount = evals.reduce((s, e) => s + getCommentedAttrs(e).length, 0);
       const avgScore = totalEvaluated ? Math.round((evals.reduce((s, e) => s + e.score, 0) / totalEvaluated) * 10) / 10 : 0;
       const pass100 = totalEvaluated ? Math.round((evals.filter((e) => e.score === 100).length / totalEvaluated) * 1000) / 10 : 0;
 
-      // Top 5 Failed Attributes (counted by actual failed attribute records)
+      // Top 5 Ranked Attributes — strictly separated by active scope (Failed vs Commented)
+      const isCommentMode = uiState.qaFeedbackScope === 'CommentsOnly';
       const attrCounts = {};
       evals.forEach((e) => {
-        e.failedAttributes.forEach((f) => {
+        const list = isCommentMode ? getCommentedAttrs(e) : getFailedAttrs(e);
+        list.forEach((f) => {
           attrCounts[f.label] = (attrCounts[f.label] || 0) + 1;
         });
       });
+      const top5Total = isCommentMode ? commentedCount : failedCount;
       const top5Attrs = Object.entries(attrCounts).sort((a, b) => b[1] - a[1]).slice(0, 5);
 
       const sheetSummary = (key) => {
@@ -1337,6 +1382,12 @@
                 <option value="All" ${uiState.qaMtdMonth === 'All' ? 'selected' : ''}>All Months (MTD)</option>
                 ${allMonths.map((m) => `<option value="${m}" ${uiState.qaMtdMonth === m ? 'selected' : ''}>${m}</option>`).join('')}
               </select>
+              <select onchange="uiState.qaMtdChartType=this.value; renderApp()" class="text-xs border border-indigo-200 rounded-lg px-2 py-1 bg-indigo-50 text-indigo-700 font-semibold" title="Adjust MTD Chart Type">
+                <option value="bar" ${uiState.qaMtdChartType === 'bar' ? 'selected' : ''}>Chart: Vertical Bar</option>
+                <option value="horizontalBar" ${uiState.qaMtdChartType === 'horizontalBar' ? 'selected' : ''}>Chart: Horizontal Bar</option>
+                <option value="line" ${uiState.qaMtdChartType === 'line' ? 'selected' : ''}>Chart: Line</option>
+                <option value="area" ${uiState.qaMtdChartType === 'area' ? 'selected' : ''}>Chart: Area</option>
+              </select>
             </div>
             <button onclick="uiState.qaMtdCollapsed=!uiState.qaMtdCollapsed; renderApp()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1.5">
               <i data-lucide="${uiState.qaMtdCollapsed ? 'chevron-down' : 'chevron-up'}" class="w-3.5 h-3.5"></i>
@@ -1358,20 +1409,25 @@
           `}
         </div>
 
-        <!-- 5 KPI Cards + Top 5 Failed Attributes -->
+        <!-- KPI Cards (Separated Failed Attributes vs Commented Attributes) + Top 5 -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div class="lg:col-span-7 grid grid-cols-2 gap-4">
+          <div class="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
               <p class="text-[11px] font-bold uppercase text-slate-400">Total Evaluated</p>
               <h3 class="text-2xl font-extrabold text-slate-900 mt-1">${totalEvaluated}</h3>
-              <p class="text-[11px] text-slate-500 mt-1">Filtered audit interactions</p>
+              <p class="text-[11px] text-slate-500 mt-1">Filtered interactions</p>
             </div>
-            <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-              <p class="text-[11px] font-bold uppercase text-slate-400">Failed Attributes</p>
+            <div class="bg-white rounded-xl border border-rose-200 p-4 shadow-sm">
+              <p class="text-[11px] font-bold uppercase text-rose-500">Failed Attributes (No)</p>
               <h3 class="text-2xl font-extrabold text-rose-600 mt-1">${failedCount}</h3>
-              <p class="text-[11px] text-slate-500 mt-1">Total attribute failures logged</p>
+              <p class="text-[11px] text-slate-500 mt-1">True marked-No failures</p>
             </div>
-            <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div class="bg-white rounded-xl border border-sky-200 p-4 shadow-sm">
+              <p class="text-[11px] font-bold uppercase text-sky-600">Attributes w/ Comments</p>
+              <h3 class="text-2xl font-extrabold text-sky-600 mt-1">${commentedCount}</h3>
+              <p class="text-[11px] text-slate-500 mt-1">Passed w/ coaching notes</p>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm sm:col-span-2">
               <div class="flex items-center justify-between">
                 <p class="text-[11px] font-bold uppercase text-slate-400">Average Score</p>
                 <span class="text-xs font-bold ${avgScore >= target ? 'text-emerald-600' : 'text-rose-600'}">${avgScore}%</span>
@@ -1388,28 +1444,29 @@
             </div>
           </div>
 
-          <!-- Top 5 Failed Attributes Ranked Panel -->
+          <!-- Top 5 Ranked Panel (Strictly Separated: Failed vs Commented) -->
           <div class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between">
             <div class="flex items-center justify-between mb-2">
-              <p class="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <i data-lucide="flame" class="w-4 h-4 text-rose-500"></i> Top 5 Failed Attributes
+              <p class="text-xs font-bold uppercase tracking-wider ${isCommentMode ? 'text-sky-700' : 'text-slate-700'} flex items-center gap-1.5">
+                <i data-lucide="${isCommentMode ? 'message-square' : 'flame'}" class="w-4 h-4 ${isCommentMode ? 'text-sky-500' : 'text-rose-500'}"></i>
+                ${isCommentMode ? 'Top 5 Commented Attributes (Passed)' : 'Top 5 Failed Attributes (No Only)'}
               </p>
-              <span class="text-[10px] text-slate-400">Click an attribute to inspect</span>
+              <span class="text-[10px] text-slate-400">Click to inspect</span>
             </div>
-            ${top5Attrs.length === 0 ? `<p class="text-xs text-slate-400 py-6 text-center">No failed attributes in current filter.</p>` : `
+            ${top5Attrs.length === 0 ? `<p class="text-xs text-slate-400 py-6 text-center">No ${isCommentMode ? 'commented' : 'failed'} attributes in current filter.</p>` : `
               <div class="space-y-2">
                 ${top5Attrs.map(([label, cnt], idx) => {
-                  const pct = failedCount ? Math.round((cnt / failedCount) * 1000) / 10 : 0;
+                  const pct = top5Total ? Math.round((cnt / top5Total) * 1000) / 10 : 0;
                   return `
                     <div onclick="openConversationsModal('${esc(label)}')" class="cursor-pointer group">
                       <div class="flex items-center justify-between text-xs mb-0.5">
                         <span class="font-semibold text-slate-800 group-hover:text-indigo-600 truncate pr-2">
-                          ${idx + 1}. ${esc(label)} ${idx === 0 ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-bold uppercase">Primary Priority</span>' : ''}
+                          ${idx + 1}. ${esc(label)} ${idx === 0 ? `<span class="ml-1 px-1.5 py-0.5 rounded ${isCommentMode ? 'bg-sky-100 text-sky-700' : 'bg-rose-100 text-rose-700'} text-[9px] font-bold uppercase">${isCommentMode ? 'Top Note' : 'Primary Priority'}</span>` : ''}
                         </span>
                         <span class="font-bold text-slate-700 shrink-0">${cnt} <span class="text-slate-400 font-normal">(${pct}%)</span></span>
                       </div>
                       <div class="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                        <div class="h-full ${idx === 0 ? 'bg-rose-500' : 'bg-indigo-500'} rounded-full" style="width:${pct}%"></div>
+                        <div class="h-full ${isCommentMode ? 'bg-sky-500' : idx === 0 ? 'bg-rose-500' : 'bg-indigo-500'} rounded-full" style="width:${pct}%"></div>
                       </div>
                     </div>
                   `;
@@ -1463,8 +1520,13 @@
             ` : ''}
 
             <select onchange="uiState.qaAttrFilter=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
-              <option value="All">All Failed Attributes</option>
+              <option value="All">All ${uiState.qaFeedbackScope === 'CommentsOnly' ? 'Commented' : uiState.qaFeedbackScope === 'Both' ? 'Flagged/Commented' : 'Failed'} Attributes</option>
               ${allAttrs.map((a) => `<option value="${esc(a)}" ${uiState.qaAttrFilter === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+            </select>
+            <select onchange="uiState.qaFeedbackScope=this.value; uiState.qaAttrFilter='All'; renderApp()" class="text-xs border border-indigo-200 rounded-lg px-2.5 py-1.5 bg-indigo-50 text-indigo-800 font-semibold" title="Control which attribute bucket is displayed">
+              <option value="FailedOnly" ${uiState.qaFeedbackScope === 'FailedOnly' ? 'selected' : ''}>Show: Failed Attributes Only (No)</option>
+              <option value="CommentsOnly" ${uiState.qaFeedbackScope === 'CommentsOnly' ? 'selected' : ''}>Show: Attributes w/ Comments Only</option>
+              <option value="Both" ${uiState.qaFeedbackScope === 'Both' ? 'selected' : ''}>Show: Both (Separated)</option>
             </select>
             <select onchange="uiState.qaChannelFilter=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
               <option value="All">All Channels</option>
@@ -1482,7 +1544,7 @@
 
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <div class="flex flex-wrap items-center gap-1.5">
-              ${[['All', 'All Audits'], ['WithErrors', 'With Errors'], ['Perfect100', '100% Score']].map(([k, lbl]) => `
+              ${[['All', 'All Audits'], ['WithErrors', 'With Failed Attrs'], ['WithComments', 'With Comments'], ['Perfect100', '100% Score']].map(([k, lbl]) => `
                 <button onclick="uiState.qaQuickToggle='${k}'; renderApp()" class="px-3 py-1 rounded-lg text-xs font-semibold ${uiState.qaQuickToggle === k ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${lbl}</button>
               `).join('')}
             </div>
@@ -1543,26 +1605,26 @@
 
             ${uiState.qaChartLevel === 'team' ? `
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                ${chartCard('ch-1', 'Chart 1: Overall QA Score Trend', 'Average QA score % by team with target reference line')}
-                ${chartCard('ch-2', 'Chart 2: Team Performance Comparison', 'Ranked teams with audit volume & target highlight')}
-                ${chartCard('ch-3', 'Chart 3: Error Distribution by Category', 'Donut breakdown of failed QA categories')}
-                ${chartCard('ch-4', 'Chart 4: Error Trend by Category', 'Multi-series error volume over time')}
-                <div class="lg:col-span-2">${chartCard('ch-5', 'Chart 5: Team Performance Distribution', 'Agents grouped into 95–100%, 90–94%, 80–89%, <80% bands')}</div>
+                ${chartCard('ch-1', 'Chart 1: Overall QA Score Trend', 'Average QA score % by team with target reference line', ['line', 'area', 'bar'], 'line')}
+                ${chartCard('ch-2', 'Chart 2: Team Performance Comparison', 'Ranked teams with audit volume & target highlight', ['horizontalBar', 'bar', 'line', 'doughnut'], 'horizontalBar')}
+                ${chartCard('ch-3', 'Chart 3: Error Distribution by Category', 'Breakdown of QA categories (respects Data Scope filter)', ['doughnut', 'pie', 'bar', 'horizontalBar', 'polarArea'], 'doughnut')}
+                ${chartCard('ch-4', 'Chart 4: Error Trend by Category', 'Multi-series volume over time (respects Data Scope filter)', ['line', 'area', 'bar'], 'line')}
+                <div class="lg:col-span-2">${chartCard('ch-5', 'Chart 5: Team Performance Distribution', 'Agents grouped into 95–100%, 90–94%, 80–89%, <80% bands', ['bar', 'horizontalBar', 'line'], 'bar')}</div>
               </div>
             ` : uiState.qaChartLevel === 'agent' ? `
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                ${chartCard('ch-6', 'Chart 6: Agent QA Performance Ranking', 'All filtered agents sorted highest to lowest')}
-                ${chartCard('ch-7', 'Chart 7: Individual Agent Performance Trend', 'Selected agent vs team average & target')}
-                ${chartCard('ch-8', 'Chart 8: Agent Quality Competency Breakdown', '6-competency radar vs team average')}
-                ${chartCard('ch-9', 'Chart 9: Agent vs Team Average', 'Direct comparison with percentage-point variance')}
-                <div class="lg:col-span-2">${chartCard('ch-10', 'Chart 10: Agent Error Frequency', 'Stacked error categories per agent')}</div>
+                ${chartCard('ch-6', 'Chart 6: Agent QA Performance Ranking', 'All filtered agents sorted highest to lowest', ['horizontalBar', 'bar', 'line'], 'horizontalBar')}
+                ${chartCard('ch-7', 'Chart 7: Individual Agent Performance Trend', 'Selected agent vs team average & target', ['line', 'area', 'bar'], 'line')}
+                ${chartCard('ch-8', 'Chart 8: Agent Quality Competency Breakdown', '6-competency view vs team average', ['radar', 'bar', 'horizontalBar', 'line'], 'radar')}
+                ${chartCard('ch-9', 'Chart 9: Agent vs Team Average', 'Direct comparison with percentage-point variance', ['bar', 'horizontalBar', 'line'], 'bar')}
+                <div class="lg:col-span-2">${chartCard('ch-10', 'Chart 10: Agent Attribute Frequency', 'Stacked categories per agent (respects Data Scope filter)', ['bar', 'horizontalBar', 'line'], 'bar')}</div>
               </div>
             ` : `
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                ${chartCard('ch-11', 'Chart 11: Pareto Analysis – Top Error Contributors', '80/20 cumulative error breakdown')}
-                ${chartCard('ch-12', 'Chart 12: QA Score vs Error Volume', 'Scatter correlation per agent')}
-                ${chartCard('ch-13', 'Chart 13: Calibration Alignment Trend', 'MX & Wins bi-weekly calibration alignment')}
-                ${chartCard('ch-14', 'Chart 14: Coaching Impact Analysis', 'Before-and-after QA score delta')}
+                ${chartCard('ch-11', 'Chart 11: Pareto Analysis – Top Contributors', '80/20 cumulative breakdown (respects Data Scope filter)', ['bar', 'horizontalBar', 'line'], 'bar')}
+                ${chartCard('ch-12', 'Chart 12: QA Score vs Volume', 'Scatter correlation per agent', ['scatter'], 'scatter')}
+                ${chartCard('ch-13', 'Chart 13: Calibration Alignment Trend', 'MX & Wins bi-weekly calibration alignment', ['line', 'area', 'bar'], 'line')}
+                ${chartCard('ch-14', 'Chart 14: Coaching Impact Analysis', 'Before-and-after QA score delta', ['bar', 'horizontalBar', 'line'], 'bar')}
               </div>
             `}
           </div>
@@ -1668,36 +1730,58 @@
       }
 
       if (uiState.qaActiveTab === 'coaching') {
-        const grouped = {};
-        evals.forEach((e) => {
-          e.failedAttributes.forEach((f) => {
-            if (!grouped[f.label]) grouped[f.label] = [];
-            grouped[f.label].push({ agent: e.agentName, date: e.date, convId: e.conversationId, comment: f.comment, evalId: e.id, attrKey: f.key });
+        const buildGroup = (listFn) => {
+          const grouped = {};
+          evals.forEach((e) => {
+            listFn(e).forEach((f) => {
+              if (!grouped[f.label]) grouped[f.label] = [];
+              grouped[f.label].push({ agent: e.agentName, date: e.date, convId: e.conversationId, comment: f.comment, evalId: e.id, attrKey: f.key });
+            });
           });
-        });
-        const keys = Object.keys(grouped).sort((a, b) => grouped[b].length - grouped[a].length);
-        if (keys.length === 0) return `<div class="bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-400">No qualitative attribute comments in current filter.</div>`;
-        return `
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            ${keys.map((k) => `
-              <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2.5">
-                <div class="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <h4 class="font-bold text-slate-900 text-xs">${esc(k)}</h4>
-                  <span class="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 text-[10px] font-bold">${grouped[k].length} comments</span>
-                </div>
-                <div class="space-y-2 max-h-60 overflow-y-auto pr-1">
-                  ${grouped[k].map((item) => `
-                    <div class="p-2.5 rounded-lg bg-slate-50 border border-slate-100 text-xs">
-                      <div class="flex justify-between text-[10px] text-slate-500 mb-1">
-                        <span class="font-bold text-slate-700">${esc(item.agent)}</span>
-                        <span>${esc(item.date)} • #${esc(item.convId)}</span>
-                      </div>
-                      <p class="text-slate-700 leading-relaxed">${esc(item.comment)}</p>
+          return grouped;
+        };
+
+        const renderBucket = (title, badgeCls, grouped) => {
+          const keys = Object.keys(grouped).sort((a, b) => grouped[b].length - grouped[a].length);
+          if (keys.length === 0) return `<div class="bg-white rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-400">No items in ${title}.</div>`;
+          return `
+            <div class="space-y-3">
+              <h3 class="font-bold text-slate-900 text-xs uppercase tracking-wider">${title}</h3>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${keys.map((k) => `
+                  <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2.5">
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+                      <h4 class="font-bold text-slate-900 text-xs">${esc(k)}</h4>
+                      <span class="px-2 py-0.5 rounded-full ${badgeCls} text-[10px] font-bold">${grouped[k].length}</span>
                     </div>
-                  `).join('')}
-                </div>
+                    <div class="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      ${grouped[k].map((item) => `
+                        <div class="p-2.5 rounded-lg bg-slate-50 border border-slate-100 text-xs">
+                          <div class="flex justify-between text-[10px] text-slate-500 mb-1">
+                            <span class="font-bold text-slate-700">${esc(item.agent)}</span>
+                            <span>${esc(item.date)} • #${esc(item.convId)}</span>
+                          </div>
+                          <p class="text-slate-700 leading-relaxed">${esc(item.comment)}</p>
+                        </div>
+                      `).join('')}
+                    </div>
+                  </div>
+                `).join('')}
               </div>
-            `).join('')}
+            </div>
+          `;
+        };
+
+        if (uiState.qaFeedbackScope === 'FailedOnly') {
+          return renderBucket('Failed Attributes Feedback (Marked No)', 'bg-rose-50 text-rose-700', buildGroup(getFailedAttrs));
+        }
+        if (uiState.qaFeedbackScope === 'CommentsOnly') {
+          return renderBucket('Attributes with Comments (Passed / Coaching Notes)', 'bg-sky-50 text-sky-700', buildGroup(getCommentedAttrs));
+        }
+        return `
+          <div class="space-y-6">
+            ${renderBucket('1. Failed Attributes Feedback (Marked No)', 'bg-rose-50 text-rose-700', buildGroup(getFailedAttrs))}
+            ${renderBucket('2. Attributes with Comments (Passed / Coaching Notes)', 'bg-sky-50 text-sky-700', buildGroup(getCommentedAttrs))}
           </div>
         `;
       }
@@ -1705,34 +1789,56 @@
       // Data Quality & Validation tab
       const missingUrl = evals.filter((e) => !isValidHttpUrl(e.url)).length;
       const unknownAgent = evals.filter((e) => e.agentName === 'Unknown Agent').length;
-      const missingComments = evals.reduce((s, e) => s + e.failedAttributes.filter((f) => f.comment.includes('no comment provided')).length, 0);
+      const missingComments = evals.reduce((s, e) => s + getFailedAttrs(e).filter((f) => f.comment.includes('no comment provided')).length, 0);
       return `
-        <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-            <p class="text-xs font-bold text-slate-700">Missing / Invalid Ticket URLs</p>
-            <p class="text-2xl font-extrabold ${missingUrl ? 'text-amber-600' : 'text-emerald-600'} mt-1">${missingUrl}</p>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <p class="text-[11px] font-bold uppercase text-slate-400">Missing / Invalid Ticket URLs</p>
+            <h3 class="text-2xl font-extrabold ${missingUrl ? 'text-amber-600' : 'text-emerald-600'} mt-1">${missingUrl}</h3>
+            <p class="text-[11px] text-slate-500 mt-1">Out of ${evals.length} filtered evaluations</p>
           </div>
-          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-            <p class="text-xs font-bold text-slate-700">Unmatched Agent Names</p>
-            <p class="text-2xl font-extrabold ${unknownAgent ? 'text-rose-600' : 'text-emerald-600'} mt-1">${unknownAgent}</p>
+          <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <p class="text-[11px] font-bold uppercase text-slate-400">Unknown Agent Rows</p>
+            <h3 class="text-2xl font-extrabold ${unknownAgent ? 'text-rose-600' : 'text-emerald-600'} mt-1">${unknownAgent}</h3>
+            <p class="text-[11px] text-slate-500 mt-1">Rows missing both Agent_Name and email</p>
           </div>
-          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-            <p class="text-xs font-bold text-slate-700">Failed Attributes Without Comment</p>
-            <p class="text-2xl font-extrabold ${missingComments ? 'text-amber-600' : 'text-emerald-600'} mt-1">${missingComments}</p>
+          <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <p class="text-[11px] font-bold uppercase text-slate-400">Failed Attrs Without Comments</p>
+            <h3 class="text-2xl font-extrabold ${missingComments ? 'text-amber-600' : 'text-emerald-600'} mt-1">${missingComments}</h3>
+            <p class="text-[11px] text-slate-500 mt-1">Marked "No" with blank coaching comment</p>
           </div>
         </div>
       `;
     }
 
-    function chartCard(id, title, desc) {
+    function chartCard(id, title, desc, allowedTypes = [], defaultType = 'bar') {
+      const currentType = uiState.qaChartTypes[id] || defaultType;
+      const typeLabels = {
+        bar: 'Bar',
+        horizontalBar: 'Horizontal Bar',
+        line: 'Line',
+        area: 'Area',
+        doughnut: 'Donut',
+        pie: 'Pie',
+        polarArea: 'Polar',
+        radar: 'Radar',
+        scatter: 'Scatter'
+      };
       return `
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
           <div class="flex items-start justify-between gap-2 mb-3">
-            <div>
+            <div class="min-w-0">
               <h4 class="font-bold text-slate-900 text-xs">${title}</h4>
               <p class="text-[11px] text-slate-500">${desc}</p>
             </div>
-            <button onclick="exportChartPng('${id}','${id}.png')" class="p-1 text-slate-400 hover:text-indigo-600" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${allowedTypes.length > 1 ? `
+                <select onchange="setChartType('${id}', this.value)" class="text-[11px] border border-slate-200 rounded-lg px-2 py-1 bg-slate-50 text-slate-700 font-semibold cursor-pointer" title="Change chart type">
+                  ${allowedTypes.map((t) => `<option value="${t}" ${currentType === t ? 'selected' : ''}>${typeLabels[t] || t}</option>`).join('')}
+                </select>
+              ` : ''}
+              <button onclick="exportChartPng('${id}','${id}.png')" class="p-1 text-slate-400 hover:text-indigo-600" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            </div>
           </div>
           <div class="h-60"><canvas id="${id}"></canvas></div>
         </div>`;
@@ -1761,17 +1867,25 @@
       const pill = document.getElementById('mtd-team-avg-pill');
       if (pill) pill.textContent = sub.length ? `Team Avg: ${teamAvg}% (${sub.length} audits)` : 'No audits uploaded for this team yet';
 
+      const mtdType = uiState.qaMtdChartType || 'bar';
+      const isHoriz = mtdType === 'horizontalBar';
+      const isLineOrArea = mtdType === 'line' || mtdType === 'area';
+      const baseType = isLineOrArea ? 'line' : 'bar';
+
       chartInstances.mtdTeam = new Chart(ctx, {
-        type: 'bar',
+        type: baseType,
         data: {
           labels: ranked.map((r) => `${r.name} (${r.count})`),
           datasets: [
             {
-              type: 'bar',
+              type: baseType,
               label: 'MTD QA Score %',
               data: ranked.map((r) => r.avg),
-              backgroundColor: ranked.map((r) => r.avg >= target ? '#10b981' : r.avg >= target - 5 ? '#f59e0b' : '#ef4444'),
-              borderRadius: 6
+              backgroundColor: isLineOrArea ? 'rgba(79,70,229,0.16)' : ranked.map((r) => r.avg >= target ? '#10b981' : r.avg >= target - 5 ? '#f59e0b' : '#ef4444'),
+              borderColor: isLineOrArea ? '#4f46e5' : undefined,
+              fill: mtdType === 'area',
+              tension: 0.3,
+              borderRadius: isLineOrArea ? 0 : 6
             },
             {
               type: 'line',
@@ -1792,10 +1906,11 @@
           ]
         },
         options: {
+          indexAxis: isHoriz ? 'y' : 'x',
           responsive: true,
           maintainAspectRatio: false,
-          scales: { y: { min: 0, max: 110 } },
-          plugins: { barValueLabelPlugin: { enabled: true } }
+          scales: isHoriz ? { x: { min: 0, max: 110 } } : { y: { min: 0, max: 110 } },
+          plugins: { barValueLabelPlugin: { enabled: mtdType === 'bar' } }
         },
         plugins: [barValueLabelPlugin]
       });
@@ -1805,11 +1920,14 @@
       if (typeof Chart === 'undefined') return;
       const target = Number(appData.config.qaTarget || 90);
       const getBucket = (e) => uiState.qaTrendGranularity === 'month' ? e.month : uiState.qaTrendGranularity === 'quarter' ? e.quarter : uiState.qaTrendGranularity === 'year' ? String(e.year) : e.week;
+      const getType = (id, def) => uiState.qaChartTypes[id] || def;
 
       if (uiState.qaChartLevel === 'team') {
         const buckets = Array.from(new Set(evals.map(getBucket))).sort();
         const c1 = document.getElementById('ch-1');
         if (c1) {
+          const t1 = getType('ch-1', 'line');
+          const chartType = t1 === 'bar' ? 'bar' : 'line';
           const ds = Object.keys(TEAM_SCHEMAS).map((k, i) => ({
             label: TEAM_SCHEMAS[k].label,
             data: buckets.map((b) => {
@@ -1817,45 +1935,61 @@
               return s.length ? Math.round((s.reduce((a, x) => a + x.score, 0) / s.length) * 10) / 10 : null;
             }),
             borderColor: CHART_COLORS[i],
+            backgroundColor: t1 === 'area' ? `${CHART_COLORS[i]}25` : CHART_COLORS[i],
+            fill: t1 === 'area',
             tension: 0.3,
             spanGaps: true
           }));
-          ds.push({ label: `Target (${target}%)`, data: buckets.map(() => target), borderColor: '#ef4444', borderDash: [5, 5], pointRadius: 0 });
-          chartInstances.ch1 = new Chart(c1, { type: 'line', data: { labels: buckets, datasets: ds }, options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } } });
+          ds.push({ type: 'line', label: `Target (${target}%)`, data: buckets.map(() => target), borderColor: '#ef4444', borderDash: [5, 5], pointRadius: 0 });
+          chartInstances.ch1 = new Chart(c1, { type: chartType, data: { labels: buckets, datasets: ds }, options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } } });
         }
 
         const c2 = document.getElementById('ch-2');
         if (c2) {
+          const t2 = getType('ch-2', 'horizontalBar');
           const rows = Object.keys(TEAM_SCHEMAS).map((k) => {
             const s = evals.filter((e) => e.sheet === k);
             return { label: `${TEAM_SCHEMAS[k].label} (${s.length})`, avg: s.length ? Math.round((s.reduce((a, x) => a + x.score, 0) / s.length) * 10) / 10 : 0, count: s.length };
           }).filter((x) => x.count > 0).sort((a, b) => b.avg - a.avg);
+          const isHoriz = t2 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t2;
           chartInstances.ch2 = new Chart(c2, {
-            type: 'bar',
-            data: { labels: rows.map((r) => r.label), datasets: [{ label: 'Avg QA Score %', data: rows.map((r) => r.avg), backgroundColor: rows.map((r) => r.avg >= target ? '#10b981' : '#f43f5e'), borderRadius: 6 }] },
-            options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { min: 0, max: 100 } } }
+            type: base,
+            data: { labels: rows.map((r) => r.label), datasets: [{ label: 'Avg QA Score %', data: rows.map((r) => r.avg), backgroundColor: rows.map((r, i) => base === 'doughnut' ? CHART_COLORS[i % CHART_COLORS.length] : r.avg >= target ? '#10b981' : '#f43f5e'), borderColor: '#4f46e5', borderRadius: 6 }] },
+            options: base === 'doughnut' ? { responsive: true, maintainAspectRatio: false } : { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: isHoriz ? { x: { min: 0, max: 100 } } : { y: { min: 0, max: 100 } } }
           });
         }
 
         const c3 = document.getElementById('ch-3');
         if (c3) {
+          const t3 = getType('ch-3', 'doughnut');
           const map = {};
-          evals.forEach((e) => e.failedAttributes.forEach((f) => { map[f.category] = (map[f.category] || 0) + 1; }));
+          evals.forEach((e) => getScopedAttrs(e).forEach((f) => { map[f.category] = (map[f.category] || 0) + 1; }));
           const ent = Object.entries(map).sort((a, b) => b[1] - a[1]);
-          chartInstances.ch3 = new Chart(c3, { type: 'doughnut', data: { labels: ent.map((x) => x[0]), datasets: [{ data: ent.map((x) => x[1]), backgroundColor: CHART_COLORS }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right' } } } });
+          const isHoriz = t3 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t3;
+          chartInstances.ch3 = new Chart(c3, {
+            type: base,
+            data: { labels: ent.map((x) => x[0]), datasets: [{ label: 'Count', data: ent.map((x) => x[1]), backgroundColor: CHART_COLORS }] },
+            options: (base === 'bar') ? { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false } : { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right' } } }
+          });
         }
 
         const c4 = document.getElementById('ch-4');
         if (c4) {
-          const cats = Array.from(new Set(evals.flatMap((e) => e.failedAttributes.map((f) => f.category)))).slice(0, 6);
+          const t4 = getType('ch-4', 'line');
+          const base = t4 === 'bar' ? 'bar' : 'line';
+          const cats = Array.from(new Set(evals.flatMap((e) => getScopedAttrs(e).map((f) => f.category)))).slice(0, 6);
           chartInstances.ch4 = new Chart(c4, {
-            type: 'line',
+            type: base,
             data: {
               labels: buckets,
               datasets: cats.map((cat, i) => ({
                 label: cat,
-                data: buckets.map((b) => evals.filter((e) => getBucket(e) === b).reduce((s, e) => s + e.failedAttributes.filter((f) => f.category === cat).length, 0)),
+                data: buckets.map((b) => evals.filter((e) => getBucket(e) === b).reduce((s, e) => s + getScopedAttrs(e).filter((f) => f.category === cat).length, 0)),
                 borderColor: CHART_COLORS[i % CHART_COLORS.length],
+                backgroundColor: t4 === 'area' ? `${CHART_COLORS[i % CHART_COLORS.length]}25` : CHART_COLORS[i % CHART_COLORS.length],
+                fill: t4 === 'area',
                 tension: 0.3
               }))
             },
@@ -1865,6 +1999,9 @@
 
         const c5 = document.getElementById('ch-5');
         if (c5) {
+          const t5 = getType('ch-5', 'bar');
+          const isHoriz = t5 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t5;
           const teams = Object.keys(TEAM_SCHEMAS).filter((k) => evals.some((e) => e.sheet === k));
           const bands = [
             { label: '95–100% Excellent', color: '#10b981', fn: (v) => v >= 95 },
@@ -1875,6 +2012,7 @@
           const ds = bands.map((b) => ({
             label: b.label,
             backgroundColor: b.color,
+            borderColor: b.color,
             data: teams.map((k) => {
               const agMap = {};
               evals.filter((e) => e.sheet === k).forEach((e) => { (agMap[e.agentName] = agMap[e.agentName] || []).push(e.score); });
@@ -1882,9 +2020,9 @@
             })
           }));
           chartInstances.ch5 = new Chart(c5, {
-            type: 'bar',
+            type: base,
             data: { labels: teams.map((k) => TEAM_SCHEMAS[k].label), datasets: ds },
-            options: { responsive: true, maintainAspectRatio: false, scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true } } }
+            options: { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: base === 'bar' ? { x: { stacked: true }, y: { stacked: true, beginAtZero: true } } : { y: { beginAtZero: true } } }
           });
         }
       } else if (uiState.qaChartLevel === 'agent') {
@@ -1898,18 +2036,23 @@
 
         const c6 = document.getElementById('ch-6');
         if (c6) {
+          const t6 = getType('ch-6', 'horizontalBar');
+          const isHoriz = t6 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t6;
           chartInstances.ch6 = new Chart(c6, {
-            type: 'bar',
-            data: { labels: ranked.map((r) => `${r.name} (${r.count})`), datasets: [{ label: 'Avg QA Score %', data: ranked.map((r) => r.avg), backgroundColor: ranked.map((r) => r.avg >= target ? '#10b981' : '#ef4444'), borderRadius: 5 }] },
-            options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { min: 0, max: 100 } } }
+            type: base,
+            data: { labels: ranked.map((r) => `${r.name} (${r.count})`), datasets: [{ label: 'Avg QA Score %', data: ranked.map((r) => r.avg), backgroundColor: ranked.map((r) => r.avg >= target ? '#10b981' : '#ef4444'), borderColor: '#4f46e5', borderRadius: 5 }] },
+            options: { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: isHoriz ? { x: { min: 0, max: 100 } } : { y: { min: 0, max: 100 } } }
           });
         }
 
         const c7 = document.getElementById('ch-7');
         if (c7 && focusAgent) {
+          const t7 = getType('ch-7', 'line');
+          const base = t7 === 'bar' ? 'bar' : 'line';
           const wks = Array.from(new Set(evals.map((e) => e.week))).sort();
           chartInstances.ch7 = new Chart(c7, {
-            type: 'line',
+            type: base,
             data: {
               labels: wks,
               datasets: [
@@ -1920,10 +2063,13 @@
                     return s.length ? Math.round((s.reduce((a, b) => a + b.score, 0) / s.length) * 10) / 10 : null;
                   }),
                   borderColor: '#4f46e5',
+                  backgroundColor: t7 === 'area' ? 'rgba(79,70,229,0.2)' : '#4f46e5',
+                  fill: t7 === 'area',
                   tension: 0.3,
                   spanGaps: true
                 },
                 {
+                  type: 'line',
                   label: 'Team Avg',
                   data: wks.map((w) => {
                     const s = evals.filter((e) => e.week === w);
@@ -1941,79 +2087,96 @@
 
         const c8 = document.getElementById('ch-8');
         if (c8 && focusAgent) {
+          const t8 = getType('ch-8', 'radar');
+          const isHoriz = t8 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t8;
           const comps = ['Communication', 'Empathy', 'Accuracy', 'Process Adherence', 'Documentation', 'Resolution Quality'];
           const calcComp = (list, comp) => {
             if (!list.length) return 100;
-            const fails = list.reduce((s, e) => s + e.failedAttributes.filter((f) => f.category === comp).length, 0);
+            const fails = list.reduce((s, e) => s + getScopedAttrs(e).filter((f) => f.category === comp).length, 0);
             return Math.max(0, Math.round((100 - (fails / list.length) * 25) * 10) / 10);
           };
           const agList = evals.filter((e) => e.agentName === focusAgent);
           chartInstances.ch8 = new Chart(c8, {
-            type: 'radar',
+            type: base,
             data: {
               labels: comps,
               datasets: [
-                { label: focusAgent, data: comps.map((c) => calcComp(agList, c)), borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.2)' },
-                { label: 'Team Avg', data: comps.map((c) => calcComp(evals, c)), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.1)' }
+                { label: focusAgent, data: comps.map((c) => calcComp(agList, c)), borderColor: '#4f46e5', backgroundColor: base === 'radar' ? 'rgba(79,70,229,0.2)' : '#4f46e5' },
+                { label: 'Team Avg', data: comps.map((c) => calcComp(evals, c)), borderColor: '#10b981', backgroundColor: base === 'radar' ? 'rgba(16,185,129,0.1)' : '#10b981' }
               ]
             },
-            options: { responsive: true, maintainAspectRatio: false, scales: { r: { min: 0, max: 100 } } }
+            options: base === 'radar' ? { responsive: true, maintainAspectRatio: false, scales: { r: { min: 0, max: 100 } } } : { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: isHoriz ? { x: { min: 0, max: 100 } } : { y: { min: 0, max: 100 } } }
           });
         }
 
         const c9 = document.getElementById('ch-9');
         if (c9) {
+          const t9 = getType('ch-9', 'bar');
+          const isHoriz = t9 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t9;
           const top10 = ranked.slice(0, 10);
           chartInstances.ch9 = new Chart(c9, {
-            type: 'bar',
+            type: base,
             data: {
               labels: top10.map((r) => r.name),
               datasets: [
-                { label: 'Agent Avg %', data: top10.map((r) => r.avg), backgroundColor: '#4f46e5', borderRadius: 5 },
-                { label: `Team Avg (${teamAvg}%)`, data: top10.map(() => teamAvg), backgroundColor: '#cbd5e1', borderRadius: 5 }
+                { label: 'Agent Avg %', data: top10.map((r) => r.avg), backgroundColor: '#4f46e5', borderColor: '#4f46e5', borderRadius: 5 },
+                { label: `Team Avg (${teamAvg}%)`, data: top10.map(() => teamAvg), backgroundColor: '#cbd5e1', borderColor: '#94a3b8', borderRadius: 5 }
               ]
             },
-            options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } }
+            options: { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: isHoriz ? { x: { min: 0, max: 100 } } : { y: { min: 0, max: 100 } } }
           });
         }
 
         const c10 = document.getElementById('ch-10');
         if (c10) {
-          const cats = Array.from(new Set(evals.flatMap((e) => e.failedAttributes.map((f) => f.category)))).slice(0, 6);
+          const t10 = getType('ch-10', 'bar');
+          const isHoriz = t10 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t10;
+          const cats = Array.from(new Set(evals.flatMap((e) => getScopedAttrs(e).map((f) => f.category)))).slice(0, 6);
           const top12 = ranked.slice(0, 12);
           chartInstances.ch10 = new Chart(c10, {
-            type: 'bar',
+            type: base,
             data: {
               labels: top12.map((r) => r.name),
               datasets: cats.map((cat, i) => ({
                 label: cat,
                 backgroundColor: CHART_COLORS[i % CHART_COLORS.length],
-                data: top12.map((r) => agMap[r.name].reduce((s, e) => s + e.failedAttributes.filter((f) => f.category === cat).length, 0))
+                borderColor: CHART_COLORS[i % CHART_COLORS.length],
+                data: top12.map((r) => agMap[r.name].reduce((s, e) => s + getScopedAttrs(e).filter((f) => f.category === cat).length, 0))
               }))
             },
-            options: { responsive: true, maintainAspectRatio: false, scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true } } }
+            options: { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: base === 'bar' ? { x: { stacked: true }, y: { stacked: true, beginAtZero: true } } : { y: { beginAtZero: true } } }
           });
         }
       } else {
         // Insights (Charts 11-14)
         const c11 = document.getElementById('ch-11');
         if (c11) {
+          const t11 = getType('ch-11', 'bar');
+          const isHoriz = t11 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t11;
           const map = {};
-          evals.forEach((e) => e.failedAttributes.forEach((f) => { map[f.label] = (map[f.label] || 0) + 1; }));
+          evals.forEach((e) => getScopedAttrs(e).forEach((f) => { map[f.label] = (map[f.label] || 0) + 1; }));
           const sorted = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 10);
           const total = sorted.reduce((s, x) => s + x[1], 0) || 1;
           let running = 0;
           const cum = sorted.map((x) => { running += x[1]; return Math.round((running / total) * 100); });
           chartInstances.ch11 = new Chart(c11, {
-            type: 'bar',
+            type: base,
             data: {
               labels: sorted.map((x) => x[0]),
-              datasets: [
-                { type: 'bar', label: 'Error Count', data: sorted.map((x) => x[1]), backgroundColor: '#4f46e5', yAxisID: 'y' },
-                { type: 'line', label: 'Cumulative %', data: cum, borderColor: '#ef4444', yAxisID: 'y1', tension: 0.2 }
-              ]
+              datasets: isHoriz
+                ? [{ label: 'Count', data: sorted.map((x) => x[1]), backgroundColor: '#4f46e5' }]
+                : [
+                    { type: base, label: 'Count', data: sorted.map((x) => x[1]), backgroundColor: '#4f46e5', borderColor: '#4f46e5', yAxisID: 'y' },
+                    { type: 'line', label: 'Cumulative %', data: cum, borderColor: '#ef4444', yAxisID: 'y1', tension: 0.2 }
+                  ]
             },
-            options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true }, y1: { position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false } } } }
+            options: isHoriz
+              ? { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { beginAtZero: true } } }
+              : { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true }, y1: { position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false } } } }
           });
         }
 
@@ -2022,34 +2185,36 @@
           const agMap = {};
           evals.forEach((e) => { (agMap[e.agentName] = agMap[e.agentName] || []).push(e); });
           const pts = Object.entries(agMap).map(([name, list]) => ({
-            x: list.reduce((s, e) => s + e.failedAttributes.length, 0),
+            x: list.reduce((s, e) => s + getScopedAttrs(e).length, 0),
             y: Math.round((list.reduce((s, e) => s + e.score, 0) / list.length) * 10) / 10,
             agent: name
           }));
           chartInstances.ch12 = new Chart(c12, {
             type: 'scatter',
-            data: { datasets: [{ label: 'Agents (Errors vs Score)', data: pts, backgroundColor: '#4f46e5', pointRadius: 6 }] },
+            data: { datasets: [{ label: 'Agents (Count vs Score)', data: pts, backgroundColor: '#4f46e5', pointRadius: 6 }] },
             options: {
               responsive: true,
               maintainAspectRatio: false,
-              scales: { x: { title: { display: true, text: 'Total Errors' }, beginAtZero: true }, y: { title: { display: true, text: 'Avg QA Score %' }, min: 0, max: 100 } },
-              plugins: { tooltip: { callbacks: { label: (ctx) => `${ctx.raw.agent}: ${ctx.raw.y}% (${ctx.raw.x} errors)` } } }
+              scales: { x: { title: { display: true, text: 'Total Scoped Items' }, beginAtZero: true }, y: { title: { display: true, text: 'Avg QA Score %' }, min: 0, max: 100 } },
+              plugins: { tooltip: { callbacks: { label: (ctx) => `${ctx.raw.agent}: ${ctx.raw.y}% (${ctx.raw.x} items)` } } }
             }
           });
         }
 
         const c13 = document.getElementById('ch-13');
         if (c13) {
+          const t13 = getType('ch-13', 'line');
+          const base = t13 === 'bar' ? 'bar' : 'line';
           const cals = appData.calibrations.filter((c) => c.year === appData.config.activeYear).sort((a, b) => a.date.localeCompare(b.date));
           const dates = Array.from(new Set(cals.map((c) => c.date)));
           chartInstances.ch13 = new Chart(c13, {
-            type: 'line',
+            type: base,
             data: {
               labels: dates,
               datasets: [
-                { label: 'MX Alignment %', data: dates.map((d) => cals.find((c) => c.program === 'MX' && c.date === d)?.alignmentScore ?? null), borderColor: '#4f46e5', spanGaps: true, tension: 0.3 },
-                { label: 'Wins Alignment %', data: dates.map((d) => cals.find((c) => c.program === 'Wins' && c.date === d)?.alignmentScore ?? null), borderColor: '#10b981', spanGaps: true, tension: 0.3 },
-                { label: `Target (${appData.config.calibrationTarget}%)`, data: dates.map(() => appData.config.calibrationTarget), borderColor: '#ef4444', borderDash: [5, 5], pointRadius: 0 }
+                { label: 'MX Alignment %', data: dates.map((d) => cals.find((c) => c.program === 'MX' && c.date === d)?.alignmentScore ?? null), borderColor: '#4f46e5', backgroundColor: t13 === 'area' ? 'rgba(79,70,229,0.2)' : '#4f46e5', fill: t13 === 'area', spanGaps: true, tension: 0.3 },
+                { label: 'Wins Alignment %', data: dates.map((d) => cals.find((c) => c.program === 'Wins' && c.date === d)?.alignmentScore ?? null), borderColor: '#10b981', backgroundColor: t13 === 'area' ? 'rgba(16,185,129,0.2)' : '#10b981', fill: t13 === 'area', spanGaps: true, tension: 0.3 },
+                { type: 'line', label: `Target (${appData.config.calibrationTarget}%)`, data: dates.map(() => appData.config.calibrationTarget), borderColor: '#ef4444', borderDash: [5, 5], pointRadius: 0 }
               ]
             },
             options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } }
@@ -2058,6 +2223,9 @@
 
         const c14 = document.getElementById('ch-14');
         if (c14) {
+          const t14 = getType('ch-14', 'bar');
+          const isHoriz = t14 === 'horizontalBar';
+          const base = isHoriz ? 'bar' : t14;
           const agMap = {};
           evals.forEach((e) => { (agMap[e.agentName] = agMap[e.agentName] || []).push(e); });
           const pairs = Object.entries(agMap).filter(([, list]) => list.length >= 2).slice(0, 8).map(([name, list]) => {
@@ -2068,15 +2236,15 @@
             return { name, before, after };
           });
           chartInstances.ch14 = new Chart(c14, {
-            type: 'bar',
+            type: base,
             data: {
               labels: pairs.map((p) => p.name),
               datasets: [
-                { label: 'Earlier Period %', data: pairs.map((p) => p.before), backgroundColor: '#94a3b8', borderRadius: 5 },
-                { label: 'Recent Period %', data: pairs.map((p) => p.after), backgroundColor: '#10b981', borderRadius: 5 }
+                { label: 'Earlier Period %', data: pairs.map((p) => p.before), backgroundColor: '#94a3b8', borderColor: '#94a3b8', borderRadius: 5 },
+                { label: 'Recent Period %', data: pairs.map((p) => p.after), backgroundColor: '#10b981', borderColor: '#10b981', borderRadius: 5 }
               ]
             },
-            options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } } }
+            options: { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: isHoriz ? { x: { min: 0, max: 100 } } : { y: { min: 0, max: 100 } } }
           });
         }
       }
@@ -2141,18 +2309,21 @@
     // =========================================================================
     function openConversationsModal(forcedAttr = '') {
       let list = getFilteredQaEvaluations();
-      if (forcedAttr) list = list.filter((e) => e.failedAttributes.some((f) => f.label === forcedAttr));
+      if (forcedAttr) list = list.filter((e) => getScopedAttrs(e).some((f) => f.label === forcedAttr));
       openModal(`
         <div class="bg-white rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
           <div class="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
             <div>
               <h3 class="font-bold text-slate-900 text-sm">Filtered Conversations (${list.length}) ${forcedAttr ? `• ${esc(forcedAttr)}` : ''}</h3>
-              <p class="text-[11px] text-slate-500">Inspect failed attributes, edit comments inline, open freshworks link, or delete records</p>
+              <p class="text-[11px] text-slate-500">Failed Attributes (No) and Attributes with Comments (Passed) are clearly separated below</p>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
           <div class="p-4 overflow-y-auto space-y-3 flex-1">
-            ${list.length === 0 ? `<p class="text-center text-xs text-slate-400 py-8">No matching conversations found.</p>` : list.slice(0, 60).map((e) => `
+            ${list.length === 0 ? `<p class="text-center text-xs text-slate-400 py-8">No matching conversations found.</p>` : list.slice(0, 60).map((e) => {
+              const failedList = getFailedAttrs(e);
+              const commentedList = getCommentedAttrs(e);
+              return `
               <div class="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex flex-wrap items-center gap-2">
@@ -2169,46 +2340,65 @@
                   </div>
                 </div>
                 <p class="text-[11px] text-slate-500">Topic: <strong>${esc(e.topic)}</strong> • Auditor: ${esc(e.takerName)} • SME: ${esc(e.smeName)} (${esc(e.smeAnswer)})</p>
-                ${e.failedAttributes.length ? `
+                ${failedList.length ? `
                   <div class="space-y-1.5 pt-1">
-                    ${e.failedAttributes.map((f) => `
-                      <div class="p-2.5 rounded-lg bg-rose-50/60 border border-rose-100 flex items-start justify-between gap-2 text-xs">
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-rose-600">Failed Attributes (Marked No — ${failedList.length})</p>
+                    ${failedList.map((f) => `
+                      <div class="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200 flex items-start justify-between gap-2 text-xs">
                         <div>
                           <span class="font-bold text-rose-700">${esc(f.label)}:</span>
                           <span class="text-slate-700">${esc(f.comment)}</span>
                         </div>
-                        <button onclick="openEditCommentModal('${esc(e.id)}','${esc(f.key)}')" class="text-[11px] text-indigo-600 font-semibold shrink-0 hover:underline">Edit</button>
+                        <button onclick="openEditCommentModal('${esc(e.id)}','${esc(f.key)}','failed')" class="text-[11px] text-indigo-600 font-semibold shrink-0 hover:underline">Edit</button>
                       </div>
                     `).join('')}
                   </div>
                 ` : `<p class="text-[11px] text-emerald-600 font-semibold">✓ Zero failed attributes</p>`}
+                ${commentedList.length ? `
+                  <div class="space-y-1.5 pt-1">
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-sky-600">Attributes with Comments (Passed / Coaching Notes — ${commentedList.length})</p>
+                    ${commentedList.map((f) => `
+                      <div class="p-2.5 rounded-lg bg-sky-50/70 border border-sky-200 flex items-start justify-between gap-2 text-xs">
+                        <div>
+                          <span class="font-bold text-sky-700">${esc(f.label)} (${esc(f.status)}):</span>
+                          <span class="text-slate-700">${esc(f.comment)}</span>
+                        </div>
+                        <button onclick="openEditCommentModal('${esc(e.id)}','${esc(f.key)}','commented')" class="text-[11px] text-indigo-600 font-semibold shrink-0 hover:underline">Edit</button>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : ''}
               </div>
-            `).join('')}
+            `;
+            }).join('')}
           </div>
         </div>
       `);
     }
 
-    function openEditCommentModal(evalId, attrKey) {
+    function openEditCommentModal(evalId, attrKey, bucket = 'failed') {
       const ev = appData.rawEvaluations.find((x) => x.id === evalId);
-      const attr = ev?.failedAttributes.find((f) => f.key === attrKey);
+      const list = bucket === 'commented' ? getCommentedAttrs(ev) : getFailedAttrs(ev);
+      const attr = list.find((f) => f.key === attrKey);
       if (!ev || !attr) return;
       openModal(`
         <div class="bg-white rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4">
-          <h3 class="font-bold text-slate-900 text-sm">Edit Feedback Comment — ${esc(attr.label)}</h3>
+          <h3 class="font-bold text-slate-900 text-sm">Edit ${bucket === 'commented' ? 'Coaching Note' : 'Failure Comment'} — ${esc(attr.label)}</h3>
           <textarea id="edit-attr-comment-ta" rows="4" class="w-full rounded-xl border border-slate-300 p-3 text-xs">${esc(attr.comment)}</textarea>
           <div class="flex justify-end gap-2">
             <button onclick="closeModal()" class="px-3 py-1.5 text-xs font-semibold text-slate-600">Cancel</button>
-            <button onclick="saveEditedAttrComment('${esc(evalId)}','${esc(attrKey)}')" class="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save Comment</button>
+            <button onclick="saveEditedAttrComment('${esc(evalId)}','${esc(attrKey)}','${esc(bucket)}')" class="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save Comment</button>
           </div>
         </div>
       `);
     }
 
-    function saveEditedAttrComment(evalId, attrKey) {
+    function saveEditedAttrComment(evalId, attrKey, bucket = 'failed') {
       const val = document.getElementById('edit-attr-comment-ta')?.value.trim() || '';
       const ev = appData.rawEvaluations.find((x) => x.id === evalId);
-      const attr = ev?.failedAttributes.find((f) => f.key === attrKey);
+      if (!ev) return;
+      const targetList = bucket === 'commented' && Array.isArray(ev.commentedAttributes) ? ev.commentedAttributes : ev.failedAttributes;
+      const attr = (targetList || []).find((f) => f.key === attrKey) || (ev.failedAttributes || []).find((f) => f.key === attrKey);
       if (attr) attr.comment = val;
       saveState();
       closeModal();
@@ -2228,12 +2418,13 @@
       const evals = getFilteredQaEvaluations();
       const lines = [];
       evals.forEach((e) => {
-        if (e.failedAttributes.length) {
+        const list = getScopedAttrs(e);
+        if (list.length) {
           lines.push(`=== ${e.agentName} | ${e.date} | #${e.conversationId} (${e.score}%) ===`);
-          e.failedAttributes.forEach((f) => lines.push(`- ${f.label}: ${f.comment}`));
+          list.forEach((f) => lines.push(`- [${f.status === 'No' ? 'FAILED' : 'COMMENT'}] ${f.label}: ${f.comment}`));
         }
       });
-      if (!lines.length) return showToast('No failed attribute comments in current filter.', 'warning');
+      if (!lines.length) return showToast('No matching attribute comments in current filter.', 'warning');
       copyTextToClipboard(lines.join('\n'));
     }
 

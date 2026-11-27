@@ -391,6 +391,8 @@
         currentQuarter: '2026-Q4',
         weeklyTicketTarget: 4,
         weeklyAuditTarget: 4,
+        qaTarget: 90,
+        calTarget: 90,
         ataWeights: {
           accuracy: 35,
           processAdherence: 25,
@@ -729,9 +731,20 @@
       qaMonFilter: 'All',
       qaQuickToggle: 'All',
       qaActiveTab: 'charts',
+      qaChartSubView: 'team',
+      qaTrendGranularity: 'Week',
+      qaTrendHiddenCats: [],
+      qaCoachingDate: '2026-11-18',
       qaPageSize: 25,
       conversationsModalOpen: false,
       editingCommentKey: null,
+      ovQuarter: 'All',
+      ovMonth: 'All',
+      ovWeek: 'All',
+      ovTeam: 'All',
+      ovAgent: 'All',
+      ovCategory: 'All',
+      ovAuditType: 'All',
       ticketWeek: '2026-W48',
       tdQuarter: '2026-Q4',
       reportPeriod: 'Weekly',
@@ -749,6 +762,8 @@
         if (saved) {
           const parsed = JSON.parse(saved);
           if (!parsed.rawEvaluations) parsed.rawEvaluations = INITIAL_STATE.rawEvaluations;
+          if (!parsed.config.qaTarget) parsed.config.qaTarget = 90;
+          if (!parsed.config.calTarget) parsed.config.calTarget = 90;
           return parsed;
         }
       } catch (e) {
@@ -773,7 +788,7 @@
     }
 
     // -------------------------------------------------------------------------
-    // 3. UTILITIES (Mojibake Cleaner, Date Parser, CSV/Excel Parser, Export)
+    // 3. CORE UTILITIES, ENCODING CLEANER, DATE PARSER & UI HELPERS
     // -------------------------------------------------------------------------
     function esc(str) {
       return String(str ?? '')
@@ -781,102 +796,121 @@
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
+        .replace(/'/g, '&#39;');
     }
 
-    function cleanMojibake(text) {
-      if (text === null || text === undefined) return '';
-      return String(text)
+    function showToast(message, type = 'success') {
+      const el = document.getElementById('toast-container');
+      if (!el) return;
+      const bg = type === 'error' ? 'bg-rose-600' : type === 'warning' ? 'bg-amber-600' : 'bg-slate-900';
+      el.className = `fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl text-white shadow-xl transition-all ${bg}`;
+      el.innerHTML = `<span class="text-xs font-semibold">${esc(message)}</span>`;
+      el.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 3500);
+    }
+
+    function copyTextToClipboard(text) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('Copied formatted failure comments to clipboard!');
+      } catch (e) {
+        showToast('Unable to copy text to clipboard.', 'error');
+      }
+    }
+
+    function cleanMojibake(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
         .replace(/^\uFEFF/, '')
-        .replace(/‚Ä¢/g, '•')
         .replace(/‚Äô/g, "'")
         .replace(/‚Äò/g, "'")
         .replace(/‚Äú/g, '"')
         .replace(/‚Äù/g, '"')
+        .replace(/‚Ä¢/g, '•')
         .replace(/‚Äì/g, '–')
         .replace(/‚Äî/g, '—')
         .replace(/‚Äë/g, '-')
-        .replace(/‚Ä¶/g, '...')
         .replace(/‚Üí/g, '→')
         .replace(/¬†/g, ' ')
         .replace(/â€™/g, "'")
-        .replace(/â€˜/g, "'")
         .replace(/â€œ/g, '"')
-        .replace(/â€\u009d/g, '"')
+        .replace(/â€/g, '"')
+        .replace(/â€¢/g, '•')
         .replace(/â€“/g, '–')
         .replace(/â€”/g, '—')
-        .replace(/â€¢/g, '•')
         .replace(/Â /g, ' ')
-        .replace(/Â/g, '')
-        .replace(/\u00a0/g, ' ')
+        .replace(/\u00A0/g, ' ')
         .trim();
     }
 
     function safeParseDate(val) {
       if (!val) return '';
-      const raw = String(val).trim();
-      if (!raw) return '';
-      // Excel serial date number
-      if (/^\d{5}(\.\d+)?$/.test(raw)) {
-        const serial = Number(raw);
-        const utcDays = Math.floor(serial - 25569);
-        const d = new Date(utcDays * 86400 * 1000);
-        if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-      }
-      // ISO YYYY-MM-DD
-      const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      const s = String(val).trim();
+      const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
       if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
-      // DD/MM/YYYY or D/M/YYYY
-      const dmyMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+      const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
       if (dmyMatch) {
-        const a = Number(dmyMatch[1]);
-        const b = Number(dmyMatch[2]);
-        const y = dmyMatch[3];
-        if (a > 12) return `${y}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}`;
-        if (b > 12) return `${y}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
-        return `${y}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}`;
+        let p1 = Number(dmyMatch[1]);
+        let p2 = Number(dmyMatch[2]);
+        const yr = dmyMatch[3];
+        let day = p1;
+        let mon = p2;
+        if (p2 > 12) { mon = p1; day = p2; }
+        return `${yr}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       }
-      const d = new Date(raw);
-      if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      const d = new Date(s);
+      if (!isNaN(d.getTime())) {
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
       return '';
     }
 
     function parseScoreNum(val) {
       if (val === null || val === undefined || val === '') return 0;
-      const cleaned = String(val).replace('%', '').trim();
-      const num = parseFloat(cleaned);
-      if (isNaN(num)) return 0;
-      if (num > 0 && num <= 1 && !String(val).includes('%')) return Math.round(num * 100);
-      return Math.max(0, Math.min(100, Math.round(num * 10) / 10));
+      const n = parseFloat(String(val).replace('%', '').trim());
+      return isNaN(n) ? 0 : Math.min(100, Math.max(0, n));
+    }
+
+    function normKey(str) {
+      return cleanMojibake(str).toLowerCase().replace(/[^a-z0-9]/g, '');
     }
 
     function nameFromEmail(email) {
-      if (!email || !String(email).includes('@')) return '';
-      const local = String(email).split('@')[0];
+      if (!email || !email.includes('@')) return '';
+      const local = email.split('@')[0];
       return local
-        .split(/[._\-]+/)
+        .split(/[._-]+/)
         .filter(Boolean)
         .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
         .join(' ');
     }
 
-    function normKey(k) {
-      return String(k || '')
-        .replace(/^\uFEFF/, '')
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '');
+    function detectSheetFromHeaders(headers) {
+      const joined = headers.map((h) => normKey(h)).join(' ');
+      if (joined.includes('brandenergyprotocol') || joined.includes('discoveryhistoryreview') || joined.includes('retainedyesno')) {
+        return 'Wins_Raw_Data';
+      }
+      if (joined.includes('comintroduction') || joined.includes('activelistening') || joined.includes('empathypositiveattitude')) {
+        return 'Technical_Raw_Data';
+      }
+      return 'T1_Raw_Data';
     }
 
     function parseDelimitedMatrix(text) {
       const clean = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-      const firstLine = clean.split('\n').find((l) => l.trim().length > 0) || '';
+      const firstLine = clean.split('\n')[0] || '';
       const tabCount = (firstLine.match(/\t/g) || []).length;
       const commaCount = (firstLine.match(/,/g) || []).length;
       const semiCount = (firstLine.match(/;/g) || []).length;
-      let delim = ',';
-      if (tabCount >= commaCount && tabCount >= semiCount && tabCount > 0) delim = '\t';
-      else if (semiCount > commaCount && semiCount > 0) delim = ';';
+      const delim = tabCount >= commaCount && tabCount >= semiCount && tabCount > 0 ? '\t' : semiCount > commaCount ? ';' : ',';
 
       const rows = [];
       let row = [];
@@ -896,14 +930,14 @@
             cell += ch;
           }
         } else {
-          if (ch === '"') {
+          if (ch === '"' && cell === '') {
             inQuotes = true;
           } else if (ch === delim) {
             row.push(cell);
             cell = '';
           } else if (ch === '\n') {
             row.push(cell);
-            if (row.some((c) => String(c).trim() !== '')) rows.push(row);
+            rows.push(row);
             row = [];
             cell = '';
           } else {
@@ -911,35 +945,141 @@
           }
         }
       }
-      row.push(cell);
-      if (row.some((c) => String(c).trim() !== '')) rows.push(row);
-      return rows;
+      if (cell.length > 0 || row.length > 0) {
+        row.push(cell);
+        rows.push(row);
+      }
+      return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
     }
 
-    function detectSheetFromHeaders(headers) {
-      const set = new Set(headers.map((h) => normKey(h)));
-      if (set.has('brandenergyprotocol') || set.has('discoveryhistoryreview') || set.has('humanengagementsoftskills')) {
-        return 'Wins_Raw_Data';
+    function getAttributeLabel(sheetKey, attrKey) {
+      const schema = TEAM_SCHEMAS[sheetKey];
+      if (schema) {
+        const found = schema.attributes.find((a) => a.key === attrKey || normKey(a.key) === normKey(attrKey));
+        if (found) return found.label;
       }
-      if (set.has('comintroduction') || set.has('activelistening') || set.has('empathypositiveattitude') || set.has('friendlyandengaging')) {
-        return 'Technical_Raw_Data';
+      return String(attrKey).replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+    }
+
+    function getFailedAttributes(ev) {
+      const attrs = ev?.attributes || {};
+      const fails = [];
+      Object.entries(attrs).forEach(([k, v]) => {
+        const st = String(v?.status || '').trim();
+        const cm = cleanMojibake(v?.comment || '');
+        const lowSt = st.toLowerCase();
+        const lowCm = cm.toLowerCase();
+        const isHardFail = lowSt === 'no' || lowSt === 'fail' || lowSt === 'false';
+        const hasRealComment = Boolean(cm) && !['na', 'n/a', '-', 'none', 'ok', 'great', 'great!', '\\'].includes(lowCm);
+        if (isHardFail || hasRealComment) {
+          fails.push({
+            key: k,
+            label: getAttributeLabel(ev.sourceSheet, k),
+            status: st || 'No',
+            isHardFail,
+            comment: cm || 'Marked as No (no comment provided).'
+          });
+        }
+      });
+      return fails;
+    }
+
+    function getFilteredRawEvaluations() {
+      const all = appData.rawEvaluations || [];
+      const q = uiState.qaSearch.trim().toLowerCase();
+      return all.filter((ev) => {
+        if (uiState.qaAgent !== 'All Agents' && ev.Agent_Name !== uiState.qaAgent) return false;
+        if (uiState.qaDataset !== 'Combined' && ev.sourceSheet !== uiState.qaDataset) return false;
+        if (uiState.qaChannelFilter !== 'All' && (ev.Channel || 'N/A') !== uiState.qaChannelFilter) return false;
+        if (uiState.qaStatusFilter !== 'All' && (ev.Ticket_Status || 'Done') !== uiState.qaStatusFilter) return false;
+        if (uiState.qaMonFilter !== 'All' && (ev.Monitoring_Type || 'Remote') !== uiState.qaMonFilter) return false;
+
+        const dStr = safeParseDate(ev.date || ev.created_at);
+        if (uiState.qaDateMode === 'Month' && dStr && !dStr.startsWith(uiState.qaDateValue.slice(0, 7))) return false;
+        if (uiState.qaDateMode === 'Day' && dStr && dStr !== uiState.qaDateValue) return false;
+        if (uiState.qaDateMode === 'Week' && dStr) {
+          const ref = new Date('2026-11-26T00:00:00Z');
+          const cur = new Date(`${dStr}T00:00:00Z`);
+          const diff = (ref - cur) / 86400000;
+          if (diff < 0 || diff > 7) return false;
+        }
+        if (uiState.qaDateMode === 'Custom' && dStr) {
+          if (uiState.qaDateStart && dStr < uiState.qaDateStart) return false;
+          if (uiState.qaDateEnd && dStr > uiState.qaDateEnd) return false;
+        }
+
+        const fails = getFailedAttributes(ev);
+        const sc = parseScoreNum(ev.Final_Score);
+        if (uiState.qaAttrFilter !== 'All' && !fails.some((f) => f.label === uiState.qaAttrFilter)) return false;
+        if (uiState.qaQuickToggle === 'Errors' && fails.length === 0 && sc >= 100) return false;
+        if (uiState.qaQuickToggle === 'Perfect' && sc < 100) return false;
+
+        if (q) {
+          const hay = [
+            ev.id,
+            ev.Conversation_ID,
+            ev.Agent_Name,
+            ev.Taker_Name,
+            ev.Interaction_Related_To,
+            ev.Channel,
+            ev.Sales_Comments,
+            ev.Comments_SME_Related,
+            ...fails.map((f) => `${f.label} ${f.comment}`)
+          ].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function insertItem(newEval) {
+      appData.rawEvaluations = [newEval, ...(appData.rawEvaluations || [])];
+      saveState();
+      showToast(`Evaluation #${newEval.id} logged for ${newEval.Agent_Name}!`);
+      renderApp();
+    }
+
+    function updateItem(evalId, attrKey, newComment) {
+      appData.rawEvaluations = (appData.rawEvaluations || []).map((ev) => {
+        if (String(ev.id) !== String(evalId)) return ev;
+        const nextAttrs = { ...(ev.attributes || {}) };
+        nextAttrs[attrKey] = { ...(nextAttrs[attrKey] || { status: 'No' }), comment: cleanMojibake(newComment) };
+        return { ...ev, attributes: nextAttrs };
+      });
+      uiState.editingCommentKey = null;
+      saveState();
+      showToast('Attribute coaching comment updated!');
+      if (uiState.conversationsModalOpen) {
+        renderConversationsModalBody();
+      } else {
+        renderApp();
       }
-      return 'T1_Raw_Data';
+    }
+
+    function deleteItem(evalId) {
+      appData.rawEvaluations = (appData.rawEvaluations || []).filter((ev) => String(ev.id) !== String(evalId));
+      saveState();
+      showToast(`Evaluation #${evalId} deleted.`, 'warning');
+      if (uiState.conversationsModalOpen) {
+        renderConversationsModalBody();
+      } else {
+        renderApp();
+      }
+    }
+
+    function followLink(url) {
+      if (!url) return showToast('No ticket URL available.', 'warning');
+      window.open(url, '_blank', 'noopener,noreferrer');
     }
 
     function calcAtaScore(criteria, weights) {
-      const totalWeight =
-        Number(weights.accuracy) +
-        Number(weights.processAdherence) +
-        Number(weights.communication) +
-        Number(weights.documentation);
-      if (!totalWeight) return 0;
+      const total = Number(weights.accuracy) + Number(weights.processAdherence) + Number(weights.communication) + Number(weights.documentation);
+      if (!total) return 0;
       const weighted =
         (Number(criteria.accuracy) * Number(weights.accuracy) +
           Number(criteria.processAdherence) * Number(weights.processAdherence) +
           Number(criteria.communication) * Number(weights.communication) +
-          Number(criteria.documentation) * Number(weights.documentation)) /
-        totalWeight;
+          Number(criteria.documentation) * Number(weights.documentation)) / total;
       return Math.round(weighted * 10) / 10;
     }
 
@@ -948,64 +1088,21 @@
       return Math.round((Number(actual) / Number(target)) * 1000) / 10;
     }
 
-    function copyTextToClipboard(text) {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.left = '-9999px';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand('copy');
-        showToast('Copied attribute failure summary to clipboard!');
-      } catch (err) {
-        showToast('Unable to copy automatically.', 'error');
-      }
-      document.body.removeChild(ta);
-    }
-
-    function followLink(url) {
-      if (!url || !/^https?:\/\//i.test(url)) {
-        showToast('No valid ticket URL available for this row.', 'warning');
-        return;
-      }
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
-
     function downloadCSV(filename, headers, rows) {
-      const escapeCell = (val) => {
-        const str = String(val ?? '');
-        if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-          return `"${str.replace(/"/g, '""')}"`;
-        }
-        return str;
+      const escCell = (v) => {
+        const s = String(v ?? '');
+        return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
       };
-      const csvContent = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const csv = [headers.map(escCell).join(','), ...rows.map((r) => r.map(escCell).join(','))].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', filename);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const a = document.createElement('a');
+      a.href = url;
+      a.setAttribute('download', filename);
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    }
-
-    function showToast(message, type = 'success') {
-      const el = document.getElementById('toast-container');
-      if (!el) return;
-      const bg = type === 'error' ? 'bg-rose-600' : type === 'warning' ? 'bg-amber-600' : 'bg-slate-900';
-      el.className = `fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl text-white shadow-xl ${bg}`;
-      el.innerHTML = `
-        <i data-lucide="${type === 'error' ? 'alert-triangle' : 'check-circle-2'}" class="w-4 h-4 ${type === 'success' ? 'text-emerald-400' : 'text-white'}"></i>
-        <span class="text-xs sm:text-sm font-medium">${esc(message)}</span>
-      `;
-      if (window.lucide) lucide.createIcons();
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => {
-        el.classList.add('hidden');
-      }, 3600);
     }
 
     function badgeHtml(text, variant = 'slate') {
@@ -1019,7 +1116,7 @@
       return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${styles[variant] || styles.slate}">${esc(text)}</span>`;
     }
 
-    function statCardHtml({ title, value, subtitle, icon, status = 'neutral', trendHtml = '' }) {
+    function statCardHtml({ title, value, subtitle, icon, status = 'neutral' }) {
       const statusColors = {
         good: 'bg-emerald-50 text-emerald-700 border-emerald-200',
         warning: 'bg-amber-50 text-amber-700 border-amber-200',
@@ -1031,132 +1128,378 @@
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 truncate">${esc(title)}</p>
-              <h3 class="text-2xl font-bold text-slate-900 mt-1 truncate">${esc(value)}</h3>
-              ${subtitle ? `<p class="text-xs text-slate-500 mt-1 truncate">${esc(subtitle)}</p>` : ''}
+              <h3 class="text-2xl font-bold text-slate-900 mt-1">${esc(value)}</h3>
+              ${subtitle ? `<p class="text-xs text-slate-500 mt-1">${esc(subtitle)}</p>` : ''}
             </div>
             <div class="p-2.5 rounded-lg border shrink-0 ${statusColors[status] || statusColors.neutral}">
-              <i data-lucide="${icon}" class="w-5 h-5"></i>
+              <i data-lucide="${esc(icon)}" class="w-4 h-4"></i>
             </div>
           </div>
-          ${trendHtml}
         </div>
       `;
     }
 
-    // -------------------------------------------------------------------------
-    // 4. QA EVALUATION DATA HELPERS (CRUD + Failed Attribute Extraction)
-    // -------------------------------------------------------------------------
-    function getAttributeLabel(sheet, attrKey) {
-      const schema = TEAM_SCHEMAS[sheet] || TEAM_SCHEMAS.T1_Raw_Data;
-      const found = schema.attributes.find((a) => a.key === attrKey || normKey(a.key) === normKey(attrKey));
-      if (found) return found.label;
-      return String(attrKey).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    function toggleMobileMenu(open) {
+      const sb = document.getElementById('sidebar');
+      const bd = document.getElementById('mobile-backdrop');
+      if (!sb || !bd) return;
+      if (open) {
+        sb.classList.remove('-translate-x-full');
+        bd.classList.remove('hidden');
+      } else {
+        sb.classList.add('-translate-x-full');
+        bd.classList.add('hidden');
+      }
     }
 
-    function getFailedAttributes(ev) {
-      const fails = [];
+    function navigateTo(id) {
+      activeNav = id;
+      toggleMobileMenu(false);
+      renderApp();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4b. DYNAMIC QA ANALYTICS & VISUALIZATION ENGINE (14-Chart Data Pipeline)
+    // -------------------------------------------------------------------------
+    const STANDARD_CATEGORIES = [
+      'Communication',
+      'Empathy & Soft Skills',
+      'Accuracy',
+      'Process Adherence',
+      'Product Knowledge',
+      'Documentation',
+      'Policy & Compliance',
+      'Resolution Quality'
+    ];
+
+    // Map any T1 / Wins / Technical attribute into standardized QA scorecard categories
+    function mapAttrToCategory(label, key = '') {
+      const s = `${label} ${key}`.toLowerCase();
+      if (s.includes('empathy') || s.includes('soft') || s.includes('friendly') || s.includes('engagement') || s.includes('attitude')) return 'Empathy & Soft Skills';
+      if (s.includes('language') || s.includes('clarity') || s.includes('explain') || s.includes('listen') || s.includes('intro') || s.includes('closure') || s.includes('professional')) return 'Communication';
+      if (s.includes('product') || s.includes('value') || s.includes('concession')) return 'Product Knowledge';
+      if (s.includes('doc') || s.includes('crm')) return 'Documentation';
+      if (s.includes('verif') || s.includes('brand') || s.includes('protocol') || s.includes('policy')) return 'Policy & Compliance';
+      if (s.includes('process') || s.includes('workflow') || s.includes('responsiveness') || s.includes('discovery')) return 'Process Adherence';
+      if (s.includes('fcr') || s.includes('effective') || s.includes('ownership') || s.includes('closing')) return 'Resolution Quality';
+      return 'Accuracy';
+    }
+
+    function getISOWeekKey(dateStr) {
+      if (!dateStr) return 'Unknown';
+      const d = new Date(`${dateStr}T00:00:00Z`);
+      if (isNaN(d.getTime())) return 'Unknown';
+      const dayNum = d.getUTCDay() || 7;
+      d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+      const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+      const weekNo = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
+      return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+    }
+
+    function getQuarterKey(dateStr) {
+      if (!dateStr || dateStr.length < 7) return 'Unknown';
+      const y = dateStr.slice(0, 4);
+      const m = Number(dateStr.slice(5, 7));
+      if (!m) return 'Unknown';
+      return `${y}-Q${Math.ceil(m / 3)}`;
+    }
+
+    function getPeriodKey(dateStr, granularity) {
+      if (!dateStr) return 'Unknown';
+      if (granularity === 'Annual') return dateStr.slice(0, 4);
+      if (granularity === 'Quarterly') return getQuarterKey(dateStr);
+      if (granularity === 'Month' || granularity === 'Monthly') return dateStr.slice(0, 7);
+      return getISOWeekKey(dateStr);
+    }
+
+    function hasValidScore(ev) {
+      return ev && ev.Final_Score !== null && ev.Final_Score !== undefined && String(ev.Final_Score).trim() !== '' && !isNaN(parseFloat(String(ev.Final_Score).replace('%', '')));
+    }
+
+    function getEvaluatedAttrCount(ev) {
       const attrs = ev.attributes || {};
-      Object.entries(attrs).forEach(([key, val]) => {
-        const status = String(val?.status || '').trim().toLowerCase();
-        const comment = cleanMojibake(val?.comment || '');
-        const hasMeaningfulComment = comment && !['na', 'n/a', '-', 'none', 'ok', 'great', 'great!'].includes(comment.toLowerCase());
-        if (status === 'no' || status === 'fail' || status === 'false' || hasMeaningfulComment) {
-          fails.push({
-            key,
-            label: getAttributeLabel(ev.sourceSheet, key),
-            status: val?.status || (hasMeaningfulComment ? 'Feedback' : 'No'),
-            comment: comment || 'Marked as No (no comment recorded)',
-            isHardFail: status === 'no' || status === 'fail' || status === 'false'
-          });
+      const keys = Object.keys(attrs);
+      if (keys.length > 0) return keys.length;
+      const schema = TEAM_SCHEMAS[ev.sourceSheet];
+      return schema ? schema.attributes.length : 10;
+    }
+
+    // Inline Chart.js Reference Line Plugin (Draws Target Line cleanly with label)
+    const targetLinePlugin = {
+      id: 'targetLinePlugin',
+      afterDatasetsDraw(chart, args, opts) {
+        if (!opts || opts.value === undefined || opts.value === null) return;
+        const { ctx, chartArea, scales } = chart;
+        const isHorizontal = opts.axis === 'x';
+        const scale = isHorizontal ? scales.x : scales.y;
+        if (!scale) return;
+        const pos = scale.getPixelForValue(opts.value);
+        if (isHorizontal && (pos < chartArea.left || pos > chartArea.right)) return;
+        if (!isHorizontal && (pos < chartArea.top || pos > chartArea.bottom)) return;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = opts.color || '#ef4444';
+        if (isHorizontal) {
+          ctx.moveTo(pos, chartArea.top);
+          ctx.lineTo(pos, chartArea.bottom);
+        } else {
+          ctx.moveTo(chartArea.left, pos);
+          ctx.lineTo(chartArea.right, pos);
         }
-      });
-      return fails;
+        ctx.stroke();
+        ctx.fillStyle = opts.color || '#ef4444';
+        ctx.font = '700 10px Inter, sans-serif';
+        const label = opts.label || `Target ${opts.value}%`;
+        if (isHorizontal) {
+          ctx.fillText(label, Math.min(pos + 4, chartArea.right - 68), chartArea.top + 12);
+        } else {
+          ctx.fillText(label, chartArea.right - 72, Math.max(pos - 5, chartArea.top + 12));
+        }
+        ctx.restore();
+      }
+    };
+
+    function exportChartPng(canvasId, filename) {
+      const canvas = document.getElementById(canvasId);
+      if (!canvas) {
+        showToast('Chart not ready to export.', 'warning');
+        return;
+      }
+      const link = document.createElement('a');
+      link.download = `${filename}_${appData.config.activeYear}.png`;
+      link.href = canvas.toDataURL('image/png', 1.0);
+      link.click();
+      showToast(`Exported ${filename}.png!`);
     }
 
-    function updateItem(evalId, attrKey, newComment) {
-      appData.rawEvaluations = appData.rawEvaluations.map((ev) => {
-        if (ev.id !== evalId) return ev;
-        const updatedAttrs = { ...(ev.attributes || {}) };
-        updatedAttrs[attrKey] = {
-          ...(updatedAttrs[attrKey] || { status: 'No' }),
-          comment: cleanMojibake(newComment)
-        };
-        return { ...ev, attributes: updatedAttrs };
-      });
-      uiState.editingCommentKey = null;
+    function updateQaTarget(val) {
+      appData.config.qaTarget = Math.min(100, Math.max(50, Number(val) || 90));
       saveState();
-      showToast('Attribute feedback comment updated!');
-      renderApp();
-      if (uiState.conversationsModalOpen) renderConversationsModalBody();
-    }
-
-    function deleteItem(evalId) {
-      appData.rawEvaluations = appData.rawEvaluations.filter((ev) => ev.id !== evalId);
-      saveState();
-      showToast('Evaluation row deleted from dataset.', 'warning');
-      renderApp();
-      if (uiState.conversationsModalOpen) renderConversationsModalBody();
-    }
-
-    function insertItem(newEval) {
-      appData.rawEvaluations = [newEval, ...(appData.rawEvaluations || [])];
-      saveState();
-      showToast(`Inserted evaluation #${newEval.id} for ${newEval.Agent_Name}!`);
       renderApp();
     }
 
-    function getFilteredRawEvaluations() {
+    function updateCalTarget(val) {
+      appData.config.calTarget = Math.min(100, Math.max(50, Number(val) || 90));
+      saveState();
+      renderApp();
+    }
+
+    // Filter raw evaluations for the Overview global cross-filter bar
+    function getOverviewFilteredEvaluations() {
       const all = appData.rawEvaluations || [];
-      const q = uiState.qaSearch.trim().toLowerCase();
-
+      const activeYear = String(appData.config.activeYear);
       return all.filter((ev) => {
-        if (uiState.qaDataset !== 'Combined' && ev.sourceSheet !== uiState.qaDataset) return false;
-        if (uiState.qaAgent !== 'All Agents' && ev.Agent_Name !== uiState.qaAgent) return false;
-        if (uiState.qaChannelFilter !== 'All' && (ev.Channel || 'N/A') !== uiState.qaChannelFilter) return false;
-        if (uiState.qaStatusFilter !== 'All' && (ev.Ticket_Status || 'Done') !== uiState.qaStatusFilter) return false;
-        if (uiState.qaMonFilter !== 'All' && (ev.Monitoring_Type || 'Remote') !== uiState.qaMonFilter) return false;
-
         const dStr = safeParseDate(ev.date || ev.created_at);
-        if (uiState.qaDateMode === 'Month' && uiState.qaDateValue) {
-          if (!dStr.startsWith(uiState.qaDateValue.slice(0, 7))) return false;
-        } else if (uiState.qaDateMode === 'Day' && uiState.qaDateValue) {
-          if (dStr !== uiState.qaDateValue) return false;
-        } else if (uiState.qaDateMode === 'Week') {
-          if (dStr) {
-            const ref = new Date('2026-11-26');
-            const evD = new Date(dStr);
-            const diff = (ref - evD) / (1000 * 60 * 60 * 24);
-            if (diff < -1 || diff > 7) return false;
-          }
-        } else if (uiState.qaDateMode === 'Custom') {
-          if (uiState.qaDateStart && dStr && dStr < uiState.qaDateStart) return false;
-          if (uiState.qaDateEnd && dStr && dStr > uiState.qaDateEnd) return false;
-        }
-
-        const fails = getFailedAttributes(ev);
-        const score = parseScoreNum(ev.Final_Score);
-        if (uiState.qaQuickToggle === 'Errors' && fails.length === 0 && score >= 100) return false;
-        if (uiState.qaQuickToggle === 'Perfect' && score < 100) return false;
-        if (uiState.qaAttrFilter !== 'All' && !fails.some((f) => f.label === uiState.qaAttrFilter)) return false;
-
-        if (q) {
-          const hay = [
-            ev.id,
-            ev.Conversation_ID,
-            ev.Agent_Name,
-            ev.Taker_Name,
-            ev.Interaction_Related_To,
-            ev.Channel,
-            ev.Sales_Comments,
-            ev.Comments_SME_Related,
-            ...fails.map((f) => `${f.label} ${f.comment}`)
-          ]
-            .join(' ')
-            .toLowerCase();
-          if (!hay.includes(q)) return false;
+        if (dStr && dStr.slice(0, 4) !== activeYear) return false;
+        if (uiState.ovQuarter !== 'All' && getQuarterKey(dStr) !== uiState.ovQuarter) return false;
+        if (uiState.ovMonth !== 'All' && dStr.slice(0, 7) !== uiState.ovMonth) return false;
+        if (uiState.ovWeek !== 'All' && getISOWeekKey(dStr) !== uiState.ovWeek) return false;
+        if (uiState.ovTeam !== 'All' && (ev.teamName || 'T1 General') !== uiState.ovTeam) return false;
+        if (uiState.ovAgent !== 'All' && ev.Agent_Name !== uiState.ovAgent) return false;
+        if (uiState.ovAuditType !== 'All' && (ev.Monitoring_Type || 'Remote') !== uiState.ovAuditType) return false;
+        if (uiState.ovCategory !== 'All') {
+          const fails = getFailedAttributes(ev);
+          if (!fails.some((f) => mapAttrToCategory(f.label, f.key) === uiState.ovCategory)) return false;
         }
         return true;
       });
+    }
+
+    // Compute unified analytics bundle from any array of raw evaluation records
+    function computeAnalyticsBundle(rows) {
+      const qaTarget = appData.config.qaTarget || 90;
+      const scoredRows = rows.filter(hasValidScore);
+      const missingScoreCount = rows.length - scoredRows.length;
+
+      let totalScoreSum = 0;
+      let criticalFailAudits = 0;
+      let totalErrors = 0;
+      let totalOpportunities = 0;
+
+      const teamMap = {};
+      const agentMap = {};
+      const catCounts = {};
+      const catPeriodMap = {};
+      const agentCatMap = {};
+
+      rows.forEach((ev) => {
+        const team = ev.teamName || (TEAM_SCHEMAS[ev.sourceSheet]?.label) || 'T1 General';
+        const agent = ev.Agent_Name || 'Unknown Agent';
+        const validSc = hasValidScore(ev);
+        const sc = validSc ? parseScoreNum(ev.Final_Score) : null;
+        const fails = getFailedAttributes(ev);
+        const opps = getEvaluatedAttrCount(ev);
+
+        totalOpportunities += opps;
+        totalErrors += fails.length;
+        if (validSc) {
+          totalScoreSum += sc;
+          if (sc < 80) criticalFailAudits++;
+        }
+
+        if (!teamMap[team]) teamMap[team] = { team, sum: 0, scored: 0, audits: 0, errors: 0 };
+        teamMap[team].audits++;
+        teamMap[team].errors += fails.length;
+        if (validSc) {
+          teamMap[team].sum += sc;
+          teamMap[team].scored++;
+        }
+
+        if (!agentMap[agent]) agentMap[agent] = { agent, team, sum: 0, scored: 0, audits: 0, errors: 0, rows: [] };
+        agentMap[agent].audits++;
+        agentMap[agent].errors += fails.length;
+        agentMap[agent].rows.push(ev);
+        if (validSc) {
+          agentMap[agent].sum += sc;
+          agentMap[agent].scored++;
+        }
+
+        if (!agentCatMap[agent]) agentCatMap[agent] = {};
+        const pKey = getPeriodKey(safeParseDate(ev.date || ev.created_at), uiState.qaTrendGranularity === 'Annual' ? 'Month' : uiState.qaTrendGranularity);
+
+        fails.forEach((f) => {
+          const cat = mapAttrToCategory(f.label, f.key);
+          catCounts[cat] = (catCounts[cat] || 0) + 1;
+          agentCatMap[agent][cat] = (agentCatMap[agent][cat] || 0) + 1;
+          if (!catPeriodMap[pKey]) catPeriodMap[pKey] = {};
+          catPeriodMap[pKey][cat] = (catPeriodMap[pKey][cat] || 0) + 1;
+        });
+      });
+
+      const avgScore = scoredRows.length ? Math.round((totalScoreSum / scoredRows.length) * 10) / 10 : 0;
+      const errorRate = totalOpportunities ? Math.round((totalErrors / totalOpportunities) * 1000) / 10 : 0;
+      const criticalErrorRate = scoredRows.length ? Math.round((criticalFailAudits / scoredRows.length) * 1000) / 10 : 0;
+
+      const teamComparison = Object.values(teamMap)
+        .map((t) => ({
+          ...t,
+          avg: t.scored ? Math.round((t.sum / t.scored) * 10) / 10 : 0
+        }))
+        .sort((a, b) => b.avg - a.avg);
+
+      const agentRanking = Object.values(agentMap)
+        .map((a) => {
+          const avg = a.scored ? Math.round((a.sum / a.scored) * 10) / 10 : 0;
+          const tObj = teamMap[a.team];
+          const teamAvg = tObj && tObj.scored ? Math.round((tObj.sum / tObj.scored) * 10) / 10 : avgScore;
+          return {
+            ...a,
+            avg,
+            teamAvg,
+            delta: Math.round((avg - teamAvg) * 10) / 10
+          };
+        })
+        .sort((a, b) => b.avg - a.avg);
+
+      const agentsMeetingTarget = agentRanking.filter((a) => a.scored > 0 && a.avg >= qaTarget).length;
+      const agentsMeetingPct = agentRanking.length ? Math.round((agentsMeetingTarget / agentRanking.length) * 1000) / 10 : 0;
+
+      // Performance Bands per Team (Chart 5)
+      const bandsByTeam = {};
+      agentRanking.forEach((a) => {
+        if (!a.scored) return;
+        if (!bandsByTeam[a.team]) bandsByTeam[a.team] = { excellent: 0, meets: 0, needs: 0, below: 0, total: 0 };
+        bandsByTeam[a.team].total++;
+        if (a.avg >= 95) bandsByTeam[a.team].excellent++;
+        else if (a.avg >= 90) bandsByTeam[a.team].meets++;
+        else if (a.avg >= 80) bandsByTeam[a.team].needs++;
+        else bandsByTeam[a.team].below++;
+      });
+
+      // Pareto sorted categories (Chart 11)
+      const catSorted = Object.entries(catCounts).sort((a, b) => b[1] - a[1]);
+      let cumSum = 0;
+      const pareto = catSorted.map(([cat, count]) => {
+        cumSum += count;
+        const cumPct = totalErrors ? Math.round((cumSum / totalErrors) * 1000) / 10 : 0;
+        return { cat, count, pct: totalErrors ? Math.round((count / totalErrors) * 1000) / 10 : 0, cumPct };
+      });
+
+      return {
+        totalAudits: rows.length,
+        scoredAudits: scoredRows.length,
+        missingScoreCount,
+        avgScore,
+        totalErrors,
+        totalOpportunities,
+        errorRate,
+        criticalErrorRate,
+        criticalFailAudits,
+        agentsMeetingTarget,
+        totalAgents: agentRanking.length,
+        agentsMeetingPct,
+        teamComparison,
+        agentRanking,
+        bandsByTeam,
+        catSorted,
+        catPeriodMap,
+        agentCatMap,
+        pareto
+      };
+    }
+
+    function computeCompetencyScores(rows) {
+      const comps = ['Communication', 'Empathy & Soft Skills', 'Accuracy', 'Process Adherence', 'Documentation', 'Resolution Quality'];
+      const passMap = Object.fromEntries(comps.map((c) => [c, { pass: 0, total: 0 }]));
+
+      rows.forEach((ev) => {
+        const attrs = ev.attributes || {};
+        const entries = Object.entries(attrs);
+        if (entries.length === 0) return;
+        entries.forEach(([k, v]) => {
+          const cat = mapAttrToCategory(getAttributeLabel(ev.sourceSheet, k), k);
+          const targetCat = passMap[cat] ? cat : 'Accuracy';
+          const st = String(v?.status || '').trim().toLowerCase();
+          const cm = cleanMojibake(v?.comment || '');
+          const isFail = st === 'no' || st === 'fail' || st === 'false' || (cm && !['na', 'n/a', '-', 'none', 'ok', 'great', 'great!'].includes(cm.toLowerCase()));
+          passMap[targetCat].total++;
+          if (!isFail) passMap[targetCat].pass++;
+        });
+      });
+
+      return comps.map((c) => ({
+        label: c,
+        score: passMap[c].total ? Math.round((passMap[c].pass / passMap[c].total) * 1000) / 10 : 100
+      }));
+    }
+
+    function drillDownToAgent(agentName) {
+      if (!agentName || agentName === 'All Agents') return;
+      uiState.qaAgent = agentName;
+      uiState.qaActiveTab = 'charts';
+      uiState.qaChartSubView = 'agent';
+      activeNav = 'qa-dashboard';
+      showToast(`Drilled down to ${agentName}'s Individual QA Dashboard`);
+      renderApp();
+    }
+
+    function drillDownToTeam(teamName) {
+      const sheetEntry = Object.values(TEAM_SCHEMAS).find((s) => s.label === teamName);
+      if (activeNav === 'overview') {
+        uiState.ovTeam = uiState.ovTeam === teamName ? 'All' : teamName;
+        showToast(uiState.ovTeam === 'All' ? 'Cleared team filter' : `Filtered Overview to ${teamName}`);
+        renderApp();
+      } else if (sheetEntry) {
+        uiState.qaDataset = uiState.qaDataset === sheetEntry.sheet ? 'Combined' : sheetEntry.sheet;
+        showToast(uiState.qaDataset === 'Combined' ? 'Showing Combined Datasets' : `Filtered QA Dashboard to ${teamName}`);
+        renderApp();
+      }
+    }
+
+    function drillDownToCategory(catName) {
+      if (activeNav === 'overview') {
+        uiState.ovCategory = uiState.ovCategory === catName ? 'All' : catName;
+        showToast(uiState.ovCategory === 'All' ? 'Cleared error category filter' : `Filtered Overview to ${catName}`);
+        renderApp();
+      } else {
+        uiState.qaSearch = '';
+        uiState.qaQuickToggle = 'Errors';
+        showToast(`Highlighting ${catName} across filtered records`);
+        openConversationsModal(false);
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -1203,7 +1546,7 @@
         severity: 'info',
         owner: 'Fatma (Lead)',
         title: 'Upcoming MX Bi-Weekly Calibration Session',
-        detail: 'Scheduled for Wednesday, Dec 2, 2026 (Cycle #24). Prepare 3 sample tickets.',
+        detail: 'Scheduled for Wednesday, Dec 2, 2026 (Bi-Weekly Cycle #24).',
         deadline: 'Wed, Dec 2',
         targetNav: 'mx-calibration'
       });
@@ -1214,7 +1557,7 @@
         severity: 'info',
         owner: 'Hagar (Lead)',
         title: 'Upcoming Wins Bi-Weekly Calibration Session',
-        detail: 'Scheduled for Wednesday, Dec 9, 2026 (Cycle #24).',
+        detail: 'Scheduled for Wednesday, Dec 9, 2026 (Bi-Weekly Cycle #24).',
         deadline: 'Wed, Dec 9',
         targetNav: 'wins-calibration'
       });
@@ -1223,14 +1566,14 @@
       appData.kpis
         .filter((k) => k.year === activeYear)
         .forEach((kpi) => {
-          const diffDays = Math.floor((refDate - new Date(kpi.updatedAt)) / (1000 * 60 * 60 * 24));
+          const diffDays = Math.floor((refDate - new Date(kpi.updatedAt)) / 86400000);
           if (diffDays > 10) {
-            const member = appData.teamMembers.find((m) => m.id === kpi.memberId);
+            const m = appData.teamMembers.find((x) => x.id === kpi.memberId);
             alerts.push({
-              id: `kpi-overdue-${kpi.id}`,
+              id: `kpi-${kpi.id}`,
               category: 'Overdue Tasks',
               severity: 'medium',
-              owner: member ? member.name : kpi.memberId,
+              owner: m ? m.name : kpi.memberId,
               title: `Overdue KPI Update: ${kpi.name}`,
               detail: `Last updated ${diffDays} days ago (${kpi.updatedAt}).`,
               deadline: 'Immediate',
@@ -1242,14 +1585,14 @@
       appData.triads
         .filter((t) => t.status === 'Follow-up Needed')
         .forEach((tr) => {
-          const member = appData.teamMembers.find((m) => m.id === tr.memberId);
+          const m = appData.teamMembers.find((x) => x.id === tr.memberId);
           alerts.push({
             id: `triad-${tr.id}`,
             category: 'Overdue Tasks',
             severity: 'medium',
-            owner: member ? member.name : tr.memberId,
+            owner: m ? m.name : tr.memberId,
             title: `Triads Follow-up Required: ${tr.focusArea}`,
-            detail: `${member ? member.name : tr.memberId}'s session on ${tr.date} requires verification closure.`,
+            detail: `${m ? m.name : tr.memberId}'s session on ${tr.date} requires verification.`,
             deadline: 'Next Audit Cycle',
             targetNav: `kpi-${tr.memberId}`
           });
@@ -1261,8 +1604,8 @@
     function computeGlobalMetrics() {
       const activeYear = appData.config.activeYear;
       const yearExports = appData.auditExports.filter((e) => e.year === activeYear);
-      const totalAudited = yearExports.reduce((acc, r) => acc + Number(r.auditedCount), 0);
-      const totalErrors = yearExports.reduce((acc, r) => acc + Number(r.errorCount), 0);
+      const totalAudited = yearExports.reduce((a, r) => a + Number(r.auditedCount), 0);
+      const totalErrors = yearExports.reduce((a, r) => a + Number(r.errorCount), 0);
       const errorRate = totalAudited ? Math.round((totalErrors / totalAudited) * 1000) / 10 : 0;
       const qaAccuracy = totalAudited ? Math.round((100 - errorRate) * 10) / 10 : 100;
 
@@ -1280,7 +1623,7 @@
 
       const yearKpis = appData.kpis.filter((k) => k.year === activeYear);
       const avgKpiPct = yearKpis.length
-        ? Math.round((yearKpis.reduce((acc, k) => acc + Math.min(120, calcKpiAchievement(k.actual, k.target)), 0) / yearKpis.length) * 10) / 10
+        ? Math.round((yearKpis.reduce((a, k) => a + Math.min(120, calcKpiAchievement(k.actual, k.target)), 0) / yearKpis.length) * 10) / 10
         : 0;
 
       return {
@@ -1299,23 +1642,230 @@
     }
 
     // -------------------------------------------------------------------------
-    // 6. NAVIGATION & SHELL RENDERING
+    // 7. VIEW 1: MAIN QA OVERVIEW DASHBOARD (8 KPI Cards + Cross-Filtered Charts)
     // -------------------------------------------------------------------------
-    function toggleMobileMenu(open) {
-      const sb = document.getElementById('sidebar');
-      const bd = document.getElementById('mobile-backdrop');
-      if (open) {
-        sb.classList.remove('-translate-x-full');
-        bd.classList.remove('hidden');
-      } else {
-        sb.classList.add('-translate-x-full');
-        bd.classList.add('hidden');
+    function renderOverview(metrics, alerts) {
+      const activeYear = appData.config.activeYear;
+      const qaTarget = appData.config.qaTarget || 90;
+      const calTarget = appData.config.calTarget || 90;
+      const allYearEvals = (appData.rawEvaluations || []).filter((e) => {
+        const d = safeParseDate(e.date || e.created_at);
+        return !d || d.slice(0, 4) === String(activeYear);
+      });
+      const ovRows = getOverviewFilteredEvaluations();
+      const bundle = computeAnalyticsBundle(ovRows);
+
+      const quarters = Array.from(new Set(allYearEvals.map((e) => getQuarterKey(safeParseDate(e.date || e.created_at))).filter((x) => x !== 'Unknown'))).sort();
+      const months = Array.from(new Set(allYearEvals.map((e) => safeParseDate(e.date || e.created_at).slice(0, 7)).filter(Boolean))).sort();
+      const weeks = Array.from(new Set(allYearEvals.map((e) => getISOWeekKey(safeParseDate(e.date || e.created_at))).filter((x) => x !== 'Unknown'))).sort();
+      const teams = Array.from(new Set(allYearEvals.map((e) => e.teamName || 'T1 General'))).sort();
+      const agents = Array.from(new Set(allYearEvals.map((e) => e.Agent_Name).filter(Boolean))).sort();
+      const auditTypes = Array.from(new Set(allYearEvals.map((e) => e.Monitoring_Type || 'Remote'))).sort();
+
+      const calAvg = Math.round(((metrics.avgMxAlign + metrics.avgWinsAlign) / 2) * 10) / 10;
+      const auditTargetPct = Math.round((metrics.curWeekAudits / (appData.config.weeklyAuditTarget || 4)) * 100);
+
+      const container = document.getElementById('main-content');
+      container.innerHTML = `
+        <!-- Global Cross-Filter Toolbar -->
+        <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <i data-lucide="filter" class="w-4 h-4 text-indigo-600"></i>
+              <span class="text-xs font-bold text-slate-800 uppercase tracking-wider">Global Department Analytics Filters (${activeYear})</span>
+              ${bundle.missingScoreCount > 0 ? badgeHtml(`${bundle.missingScoreCount} Missing Score Excluded`, 'amber') : ''}
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+                QA Target:
+                <input type="number" min="50" max="100" value="${qaTarget}" onchange="updateQaTarget(this.value)" class="w-11 text-center font-bold text-indigo-600 bg-transparent focus:outline-none" />%
+              </label>
+              <button onclick="resetOverviewFilters()" class="text-xs font-semibold text-indigo-600 hover:underline px-2">Reset</button>
+              <button onclick="navigateTo('qa-dashboard')" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Full Analytics Studio →</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            <select onchange="uiState.ovQuarter=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Quarters</option>
+              ${quarters.map((q) => `<option value="${esc(q)}" ${uiState.ovQuarter === q ? 'selected' : ''}>${esc(q)}</option>`).join('')}
+            </select>
+            <select onchange="uiState.ovMonth=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Months</option>
+              ${months.map((m) => `<option value="${esc(m)}" ${uiState.ovMonth === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+            </select>
+            <select onchange="uiState.ovWeek=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Weeks</option>
+              ${weeks.map((w) => `<option value="${esc(w)}" ${uiState.ovWeek === w ? 'selected' : ''}>${esc(w)}</option>`).join('')}
+            </select>
+            <select onchange="uiState.ovTeam=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Teams</option>
+              ${teams.map((t) => `<option value="${esc(t)}" ${uiState.ovTeam === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+            </select>
+            <select onchange="uiState.ovAgent=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Agents</option>
+              ${agents.map((a) => `<option value="${esc(a)}" ${uiState.ovAgent === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+            </select>
+            <select onchange="uiState.ovCategory=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Error Categories</option>
+              ${STANDARD_CATEGORIES.map((c) => `<option value="${esc(c)}" ${uiState.ovCategory === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+            </select>
+            <select onchange="uiState.ovAuditType=this.value; renderApp()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Audit Types</option>
+              ${auditTypes.map((at) => `<option value="${esc(at)}" ${uiState.ovAuditType === at ? 'selected' : ''}>${esc(at)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <!-- 8 Executive KPI Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          ${statCardHtml({ title: '1. Average QA Score', value: `${bundle.avgScore}%`, subtitle: `Target: ${qaTarget}% • ${bundle.scoredAudits} scored`, icon: 'award', status: bundle.avgScore >= qaTarget ? 'good' : 'warning' })}
+          ${statCardHtml({ title: '2. Total Audits Completed', value: bundle.totalAudits, subtitle: `${bundle.totalOpportunities} evaluated attributes`, icon: 'file-spreadsheet', status: 'neutral' })}
+          ${statCardHtml({ title: '3. Total Errors Identified', value: bundle.totalErrors, subtitle: `Across ${bundle.catSorted.length} error categories`, icon: 'alert-triangle', status: bundle.totalErrors > 0 ? 'warning' : 'good' })}
+          ${statCardHtml({ title: '4. Error Rate', value: `${bundle.errorRate}%`, subtitle: 'Errors / applicable attributes', icon: 'activity', status: bundle.errorRate <= 8 ? 'good' : 'danger' })}
+          ${statCardHtml({ title: '5. Critical Error Rate', value: `${bundle.criticalErrorRate}%`, subtitle: `${bundle.criticalFailAudits} audits below 80%`, icon: 'shield-alert', status: bundle.criticalErrorRate <= 5 ? 'good' : 'danger' })}
+          ${statCardHtml({ title: '6. Calibration Alignment', value: `${calAvg}%`, subtitle: `MX: ${metrics.avgMxAlign}% • Wins: ${metrics.avgWinsAlign}%`, icon: 'sliders', status: calAvg >= calTarget ? 'good' : 'warning' })}
+          ${statCardHtml({ title: '7. Audit Target Achievement', value: `${auditTargetPct}%`, subtitle: `${metrics.curWeekAudits}/${appData.config.weeklyAuditTarget} weekly ATA audits`, icon: 'check-square', status: auditTargetPct >= 100 ? 'good' : 'warning' })}
+          ${statCardHtml({ title: '8. Agents Meeting Target', value: `${bundle.agentsMeetingTarget} / ${bundle.totalAgents}`, subtitle: `${bundle.agentsMeetingPct}% of agents ≥ ${qaTarget}%`, icon: 'users', status: bundle.agentsMeetingPct >= 75 ? 'good' : 'warning' })}
+        </div>
+
+        <!-- Row 1: Overall QA Score Trend (Chart 1) + Team Performance Comparison (Chart 2) -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-sm">Overall QA Score Trend</h3>
+                <p class="text-xs text-slate-500">Team trends over time vs ${qaTarget}% QA target</p>
+              </div>
+              <button onclick="exportChartPng('ov-chart-trend','overall_qa_score_trend')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            </div>
+            <div class="h-64"><canvas id="ov-chart-trend"></canvas></div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-sm">Team Performance Comparison</h3>
+                <p class="text-xs text-slate-500">Click any team bar to cross-filter • Sorted highest to lowest</p>
+              </div>
+              <button onclick="exportChartPng('ov-chart-teams','team_performance_comparison')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            </div>
+            <div class="h-64"><canvas id="ov-chart-teams"></canvas></div>
+          </div>
+        </div>
+
+        <!-- Row 2: Error Distribution (Chart 3) + Agent Performance Ranking (Chart 6) -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-sm">Error Distribution by Category</h3>
+                <p class="text-xs text-slate-500">Click any category slice to filter • Count & percentage share</p>
+              </div>
+              <button onclick="exportChartPng('ov-chart-errdist','error_distribution')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            </div>
+            <div class="h-64"><canvas id="ov-chart-errdist"></canvas></div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-sm">Agent Performance Ranking</h3>
+                <p class="text-xs text-slate-500">Click any agent bar to open their Individual QA Dashboard</p>
+              </div>
+              <button onclick="exportChartPng('ov-chart-agents','agent_ranking')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            </div>
+            <div class="h-64"><canvas id="ov-chart-agents"></canvas></div>
+          </div>
+        </div>
+
+        <!-- Row 3: Team Performance Distribution (Chart 5) + Calibration Alignment Trend (Chart 13) -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-sm">Team Performance Distribution</h3>
+                <p class="text-xs text-slate-500">Agents grouped by QA bands (95–100%, 90–94%, 80–89%, &lt;80%)</p>
+              </div>
+              <button onclick="exportChartPng('ov-chart-bands','team_performance_distribution')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            </div>
+            <div class="h-64"><canvas id="ov-chart-bands"></canvas></div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-sm">Calibration Alignment Trend (${activeYear})</h3>
+                <p class="text-xs text-slate-500">Bi-weekly MX & Wins alignment vs ${calTarget}% target</p>
+              </div>
+              <button onclick="exportChartPng('ov-chart-cal','calibration_alignment_trend')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+            </div>
+            <div class="h-64"><canvas id="ov-chart-cal"></canvas></div>
+          </div>
+        </div>
+
+        <!-- Row 4: Top Recurring Errors + Compliance & Deadlines -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-bold text-slate-900 text-sm">Top Recurring Errors</h3>
+              <button onclick="navigateTo('qa-dashboard')" class="text-xs font-semibold text-indigo-600 hover:underline">Root Cause Analysis →</button>
+            </div>
+            <div class="space-y-2.5">
+              ${bundle.pareto.length === 0 ? '<p class="text-xs text-slate-400">No errors in current filter.</p>' : bundle.pareto.slice(0, 6).map((p) => `
+                <div onclick="drillDownToCategory('${esc(p.cat)}')" class="p-3 rounded-lg bg-slate-50 border border-slate-200 hover:border-indigo-300 cursor-pointer flex items-center justify-between gap-3">
+                  <div>
+                    <p class="text-xs font-bold text-slate-800">${esc(p.cat)}</p>
+                    <p class="text-[11px] text-slate-500">${p.pct}% of errors • Cumulative ${p.cumPct}%</p>
+                  </div>
+                  ${badgeHtml(`${p.count} Errors`, p.cumPct <= 80 ? 'rose' : 'amber')}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <i data-lucide="bell" class="w-4 h-4 text-rose-500"></i> Compliance & Deadlines
+              </h3>
+              <button onclick="navigateTo('tasks')" class="text-xs font-semibold text-indigo-600 hover:underline">All (${alerts.length})</button>
+            </div>
+            <div class="space-y-2.5 overflow-y-auto max-h-64 pr-1">
+              ${alerts.slice(0, 5).map((a) => `
+                <div onclick="navigateTo('${a.targetNav}')" class="p-3 rounded-lg border border-slate-200 hover:border-indigo-300 hover:bg-slate-50 cursor-pointer transition-colors">
+                  <div class="flex items-center justify-between gap-2">
+                    ${badgeHtml(a.category, a.severity === 'high' ? 'rose' : a.severity === 'medium' ? 'amber' : 'indigo')}
+                    <span class="text-[11px] font-medium text-slate-400">${esc(a.deadline)}</span>
+                  </div>
+                  <p class="text-xs font-semibold text-slate-800 mt-1.5">${esc(a.title)}</p>
+                  <p class="text-[11px] text-slate-500 mt-0.5">${esc(a.detail)}</p>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Render Overview Charts using shared dynamic chart builders
+      if (window.Chart) {
+        buildChart1OverallTrend('ov-chart-trend', ovRows, 'Week');
+        buildChart2TeamComparison('ov-chart-teams', bundle);
+        buildChart3ErrorDonut('ov-chart-errdist', bundle);
+        buildChart6AgentRanking('ov-chart-agents', bundle, 10);
+        buildChart5PerfDistribution('ov-chart-bands', bundle);
+        buildChart13CalibrationTrend('ov-chart-cal');
       }
     }
 
-    function navigateTo(navId) {
-      activeNav = navId;
-      toggleMobileMenu(false);
+    function resetOverviewFilters() {
+      uiState.ovQuarter = 'All';
+      uiState.ovMonth = 'All';
+      uiState.ovWeek = 'All';
+      uiState.ovTeam = 'All';
+      uiState.ovAgent = 'All';
+      uiState.ovCategory = 'All';
+      uiState.ovAuditType = 'All';
       renderApp();
     }
 
@@ -1439,189 +1989,6 @@
         headerBadge.classList.remove('hidden');
       } else {
         headerBadge.classList.add('hidden');
-      }
-    }
-
-    // -------------------------------------------------------------------------
-    // 7. VIEW 1: MAIN QA OVERVIEW DASHBOARD
-    // -------------------------------------------------------------------------
-    function renderOverview(metrics, alerts) {
-      const activeYear = appData.config.activeYear;
-      const container = document.getElementById('main-content');
-
-      container.innerHTML = `
-        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          ${statCardHtml({
-            title: `Overall QA Quality (${activeYear})`,
-            value: `${metrics.qaAccuracy}%`,
-            subtitle: `${metrics.totalErrors} errors across ${metrics.totalAudited} audits`,
-            icon: 'award',
-            status: metrics.qaAccuracy >= 92 ? 'good' : 'warning'
-          })}
-          ${statCardHtml({
-            title: 'Calibration Alignment',
-            value: `${Math.round(((metrics.avgMxAlign + metrics.avgWinsAlign) / 2) * 10) / 10}%`,
-            subtitle: `MX: ${metrics.avgMxAlign}% • Wins: ${metrics.avgWinsAlign}%`,
-            icon: 'sliders',
-            status: 'good'
-          })}
-          ${statCardHtml({
-            title: `Handled Tickets (${appData.config.currentWeek})`,
-            value: `${metrics.curWeekTickets} / ${metrics.totalWeeklyTicketTarget}`,
-            subtitle: `Target: ${appData.config.weeklyTicketTarget} / member / week`,
-            icon: 'ticket',
-            status: metrics.curWeekTickets >= metrics.totalWeeklyTicketTarget ? 'good' : 'warning'
-          })}
-          ${statCardHtml({
-            title: `ATA Audits (${appData.config.currentWeek})`,
-            value: `${metrics.curWeekAudits} / ${appData.config.weeklyAuditTarget}`,
-            subtitle: `Avg ATA Score: ${metrics.avgAtaScore}%`,
-            icon: 'check-square',
-            status: metrics.curWeekAudits >= appData.config.weeklyAuditTarget ? 'good' : 'danger'
-          })}
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div class="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div class="flex items-center justify-between mb-4">
-              <div>
-                <h3 class="font-bold text-slate-900">Team-by-Team Audit Performance (${activeYear})</h3>
-                <p class="text-xs text-slate-500">Quality score (%) vs total errors identified</p>
-              </div>
-              <button onclick="navigateTo('qa-dashboard')" class="text-xs font-semibold text-indigo-600 hover:underline">Open QA Dashboard →</button>
-            </div>
-            <div class="h-64"><canvas id="chart-overview-teams"></canvas></div>
-          </div>
-
-          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col">
-            <div class="flex items-center justify-between mb-3">
-              <h3 class="font-bold text-slate-900 flex items-center gap-2">
-                <i data-lucide="bell" class="w-4 h-4 text-rose-500"></i> Compliance & Deadlines
-              </h3>
-              <button onclick="navigateTo('tasks')" class="text-xs font-semibold text-indigo-600 hover:underline">All (${alerts.length})</button>
-            </div>
-            <div class="space-y-2.5 overflow-y-auto max-h-64 pr-1">
-              ${alerts.slice(0, 5).map((a) => `
-                <div onclick="navigateTo('${a.targetNav}')" class="p-3 rounded-lg border border-slate-200 hover:border-indigo-300 hover:bg-slate-50 cursor-pointer transition-colors">
-                  <div class="flex items-center justify-between gap-2">
-                    ${badgeHtml(a.category, a.severity === 'high' ? 'rose' : a.severity === 'medium' ? 'amber' : 'indigo')}
-                    <span class="text-[11px] font-medium text-slate-400">${esc(a.deadline)}</span>
-                  </div>
-                  <p class="text-xs font-semibold text-slate-800 mt-1.5">${esc(a.title)}</p>
-                  <p class="text-[11px] text-slate-500 mt-0.5">${esc(a.detail)}</p>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div class="flex items-center justify-between mb-4">
-              <div>
-                <h3 class="font-bold text-slate-900">QA Team Individual Performance</h3>
-                <p class="text-xs text-slate-500">Click any specialist to open their 360° profile</p>
-              </div>
-              <button onclick="navigateTo('profiles')" class="text-xs font-semibold text-indigo-600 hover:underline">360° Profiles</button>
-            </div>
-            <div class="space-y-3">
-              ${appData.teamMembers.map((m) => {
-                const mKpis = appData.kpis.filter((k) => k.memberId === m.id && k.year === activeYear);
-                const avgPct = mKpis.length ? Math.round((mKpis.reduce((a, k) => a + Math.min(115, calcKpiAchievement(k.actual, k.target)), 0) / mKpis.length) * 10) / 10 : 0;
-                const weekTickets = appData.handledTickets.filter((t) => t.memberId === m.id && t.week === appData.config.currentWeek).length;
-                const triadsDone = appData.triads.filter((t) => t.memberId === m.id && t.status === 'Completed').length;
-                return `
-                  <div onclick="selectedProfileId='${m.id}'; navigateTo('profiles')" class="p-3.5 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 cursor-pointer flex flex-wrap items-center justify-between gap-3">
-                    <div class="flex items-center gap-3">
-                      <div class="w-9 h-9 rounded-full ${m.avatarBg} text-white font-bold text-xs flex items-center justify-center">${esc(m.name.slice(0, 2).toUpperCase())}</div>
-                      <div>
-                        <p class="text-sm font-bold text-slate-900">${esc(m.name)}</p>
-                        <p class="text-xs text-slate-500">${esc(m.role)}</p>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-4 text-xs">
-                      <div class="text-right"><p class="text-slate-400">KPI Avg</p><p class="font-bold ${avgPct >= 95 ? 'text-emerald-600' : 'text-amber-600'}">${avgPct}%</p></div>
-                      <div class="text-right"><p class="text-slate-400">Tickets</p><p class="font-bold ${weekTickets >= appData.config.weeklyTicketTarget ? 'text-emerald-600' : 'text-rose-600'}">${weekTickets}/${appData.config.weeklyTicketTarget}</p></div>
-                      <div class="text-right"><p class="text-slate-400">Triads</p><p class="font-bold text-indigo-600">${triadsDone} Done</p></div>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          </div>
-
-          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div class="flex items-center justify-between mb-4">
-              <div>
-                <h3 class="font-bold text-slate-900">Calibration Alignment Trend (${activeYear})</h3>
-                <p class="text-xs text-slate-500">Bi-weekly Wednesday alignment progression (MX & Wins)</p>
-              </div>
-              ${badgeHtml('Target ≥ 90%', 'emerald')}
-            </div>
-            <div class="h-56"><canvas id="chart-overview-cal"></canvas></div>
-          </div>
-        </div>
-      `;
-
-      // Init Overview Charts
-      if (window.Chart) {
-        const teamMap = {};
-        OPS_TEAMS.forEach((t) => (teamMap[t] = { audited: 0, errors: 0 }));
-        appData.auditExports.filter((e) => e.year === activeYear).forEach((e) => {
-          if (!teamMap[e.team]) teamMap[e.team] = { audited: 0, errors: 0 };
-          teamMap[e.team].audited += Number(e.auditedCount);
-          teamMap[e.team].errors += Number(e.errorCount);
-        });
-        const tLabels = Object.keys(teamMap);
-        const tQuality = tLabels.map((t) => teamMap[t].audited ? Math.round((100 - (teamMap[t].errors / teamMap[t].audited) * 100) * 10) / 10 : 100);
-        const tErrors = tLabels.map((t) => teamMap[t].errors);
-
-        const ctx1 = document.getElementById('chart-overview-teams');
-        if (ctx1) {
-          chartInstances.ovTeams = new Chart(ctx1, {
-            type: 'bar',
-            data: {
-              labels: tLabels,
-              datasets: [
-                { label: 'Quality Score (%)', data: tQuality, backgroundColor: '#4f46e5', borderRadius: 6, yAxisID: 'y' },
-                { label: 'Errors Identified', data: tErrors, backgroundColor: '#f43f5e', borderRadius: 6, yAxisID: 'y1' }
-              ]
-            },
-            options: {
-              responsive: true,
-              maintainAspectRatio: false,
-              scales: {
-                y: { min: 80, max: 100, position: 'left' },
-                y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false } }
-              }
-            }
-          });
-        }
-
-        const cals = appData.calibrations.filter((c) => c.year === activeYear).sort((a, b) => a.date.localeCompare(b.date));
-        const ctx2 = document.getElementById('chart-overview-cal');
-        if (ctx2) {
-          chartInstances.ovCal = new Chart(ctx2, {
-            type: 'line',
-            data: {
-              labels: cals.map((c) => `${c.program} ${c.date.slice(5)}`),
-              datasets: [{
-                label: 'Alignment %',
-                data: cals.map((c) => c.alignmentScore),
-                borderColor: '#10b981',
-                backgroundColor: 'rgba(16,185,129,0.12)',
-                fill: true,
-                tension: 0.35,
-                borderWidth: 2.5
-              }]
-            },
-            options: {
-              responsive: true,
-              maintainAspectRatio: false,
-              scales: { y: { min: 75, max: 100 } }
-            }
-          });
-        }
       }
     }
 
@@ -1977,194 +2344,800 @@
       if (!filtered.length) {
         return `<div class="bg-white rounded-xl border border-slate-200 p-10 text-center text-slate-400 text-sm">No data available for charts under current filters. Try resetting filters or uploading raw data.</div>`;
       }
+      const qaTarget = appData.config.qaTarget || 90;
+      const calTarget = appData.config.calTarget || 90;
+      const bundle = computeAnalyticsBundle(filtered);
+      const agents = Array.from(new Set(filtered.map((e) => e.Agent_Name).filter(Boolean))).sort();
+      const activeAgent = uiState.qaAgent !== 'All Agents' ? uiState.qaAgent : (agents[0] || 'Abdelrahman Fathy');
+
+      const subTabs = [
+        { id: 'team', icon: 'users', label: 'Team-Level Dashboard (Charts 1–5)' },
+        { id: 'agent', icon: 'user-check', label: 'Agent-Level Dashboard (Charts 6–10)' },
+        { id: 'insights', icon: 'sparkles', label: 'Quality Insights & Root Cause (Charts 11–14)' }
+      ];
+
+      let bodyHtml = '';
+      if (uiState.qaChartSubView === 'team') {
+        bodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <!-- Chart 1: Overall QA Score Trend -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 1: Overall QA Score Trend</h3>
+                  <p class="text-xs text-slate-500">Team lines vs ${qaTarget}% target • Period-over-period delta</p>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <select onchange="uiState.qaTrendGranularity=this.value; renderApp()" class="text-[11px] font-semibold border border-slate-200 rounded-lg px-2 py-1 bg-slate-50">
+                    ${['Week', 'Month', 'Quarterly', 'Annual'].map((g) => `<option value="${g}" ${uiState.qaTrendGranularity === g ? 'selected' : ''}>${g}</option>`).join('')}
+                  </select>
+                  <button onclick="exportChartPng('chart-1-trend','chart1_overall_qa_trend')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+                </div>
+              </div>
+              <div class="h-64"><canvas id="chart-1-trend"></canvas></div>
+            </div>
+
+            <!-- Chart 2: Team Performance Comparison -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 2: Team Performance Comparison</h3>
+                  <p class="text-xs text-slate-500">Sorted high→low with audit volume & ${qaTarget}% target (click bar to filter)</p>
+                </div>
+                <button onclick="exportChartPng('chart-2-team','chart2_team_comparison')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-64"><canvas id="chart-2-team"></canvas></div>
+            </div>
+
+            <!-- Chart 3: Error Distribution by Category -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 3: Error Distribution by Category</h3>
+                  <p class="text-xs text-slate-500">${bundle.totalErrors} total errors • Click any slice to inspect conversations</p>
+                </div>
+                <button onclick="exportChartPng('chart-3-errdist','chart3_error_distribution')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-64"><canvas id="chart-3-errdist"></canvas></div>
+            </div>
+
+            <!-- Chart 4: Error Trend by Category -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-2">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 4: Error Trend by Category</h3>
+                  <p class="text-xs text-slate-500">Toggle categories below to track recurring error trends</p>
+                </div>
+                <button onclick="exportChartPng('chart-4-errtrend','chart4_error_trend')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="flex flex-wrap gap-1 mb-2">
+                ${bundle.catSorted.slice(0, 6).map(([cat]) => {
+                  const hidden = uiState.qaTrendHiddenCats.includes(cat);
+                  return `<button onclick="toggleTrendCat('${esc(cat)}')" class="px-2 py-0.5 rounded-full text-[10px] font-semibold border ${hidden ? 'bg-slate-100 text-slate-400 border-slate-200 line-through' : 'bg-indigo-50 text-indigo-700 border-indigo-200'}">${esc(cat)}</button>`;
+                }).join('')}
+              </div>
+              <div class="h-56"><canvas id="chart-4-errtrend"></canvas></div>
+            </div>
+
+            <!-- Chart 5: Team Performance Distribution -->
+            <div class="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 5: Team Performance Distribution</h3>
+                  <p class="text-xs text-slate-500">Agent consistency across QA bands: Excellent (95–100%), Meets (90–94%), Needs Improvement (80–89%), Below (&lt;80%)</p>
+                </div>
+                <button onclick="exportChartPng('chart-5-bands','chart5_team_distribution')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-64"><canvas id="chart-5-bands"></canvas></div>
+            </div>
+          </div>
+        `;
+      } else if (uiState.qaChartSubView === 'agent') {
+        bodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <!-- Chart 6: Agent QA Performance Ranking -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 6: Agent QA Performance Ranking</h3>
+                  <p class="text-xs text-slate-500">Ranked high→low vs ${qaTarget}% target • Click any agent to focus</p>
+                </div>
+                <button onclick="exportChartPng('chart-6-rank','chart6_agent_ranking')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-72"><canvas id="chart-6-rank"></canvas></div>
+            </div>
+
+            <!-- Chart 7: Individual Agent Performance Trend -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 7: Individual Agent Trend (${esc(activeAgent)})</h3>
+                  <p class="text-xs text-slate-500">Agent score vs Team Average & ${qaTarget}% target line</p>
+                </div>
+                <button onclick="exportChartPng('chart-7-agenttrend','chart7_agent_trend')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-72"><canvas id="chart-7-agenttrend"></canvas></div>
+            </div>
+
+            <!-- Chart 8: Agent Quality Competency Breakdown -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 8: Quality Competency Breakdown (${esc(activeAgent)})</h3>
+                  <p class="text-xs text-slate-500">Radar comparison of Agent vs Team Average across 6 QA competencies</p>
+                </div>
+                <button onclick="exportChartPng('chart-8-radar','chart8_competency_radar')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-72"><canvas id="chart-8-radar"></canvas></div>
+            </div>
+
+            <!-- Chart 9: Agent vs. Team Average -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 9: Agent vs. Team Average</h3>
+                  <p class="text-xs text-slate-500">Grouped comparison showing percentage point (+/-) variance</p>
+                </div>
+                <button onclick="exportChartPng('chart-9-vsteam','chart9_agent_vs_team')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-72"><canvas id="chart-9-vsteam"></canvas></div>
+            </div>
+
+            <!-- Chart 10: Agent Error Frequency -->
+            <div class="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 10: Agent Error Frequency by Category</h3>
+                  <p class="text-xs text-slate-500">Stacked column breakdown of recurring errors per agent</p>
+                </div>
+                <button onclick="exportChartPng('chart-10-errfreq','chart10_agent_error_frequency')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-72"><canvas id="chart-10-errfreq"></canvas></div>
+            </div>
+          </div>
+        `;
+      } else {
+        bodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <!-- Chart 11: Pareto Analysis -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 11: Pareto Analysis – Top Error Contributors</h3>
+                  <p class="text-xs text-slate-500">Red bars highlight vital few categories driving ~80% of errors</p>
+                </div>
+                <button onclick="exportChartPng('chart-11-pareto','chart11_pareto_analysis')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-72"><canvas id="chart-11-pareto"></canvas></div>
+            </div>
+
+            <!-- Chart 12: QA Score vs. Error Volume -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 12: QA Score vs. Error Volume (Scatter)</h3>
+                  <p class="text-xs text-slate-500">Each dot = 1 agent • Click any dot to open their dashboard</p>
+                </div>
+                <button onclick="exportChartPng('chart-12-scatter','chart12_score_vs_errors')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+              </div>
+              <div class="h-72"><canvas id="chart-12-scatter"></canvas></div>
+            </div>
+
+            <!-- Chart 13: Calibration Alignment Trend -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 13: Calibration Alignment Trend</h3>
+                  <p class="text-xs text-slate-500">Bi-weekly MX & Wins alignment vs ${calTarget}% target</p>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <label class="text-[11px] font-semibold text-slate-500 flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5">
+                    Target: <input type="number" min="50" max="100" value="${calTarget}" onchange="updateCalTarget(this.value)" class="w-10 text-center font-bold text-emerald-600 bg-transparent focus:outline-none" />%
+                  </label>
+                  <button onclick="exportChartPng('chart-13-cal','chart13_calibration_trend')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+                </div>
+              </div>
+              <div class="h-72"><canvas id="chart-13-cal"></canvas></div>
+            </div>
+
+            <!-- Chart 14: Coaching Impact Analysis -->
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Chart 14: Coaching Impact Analysis (Before vs After)</h3>
+                  <p class="text-xs text-slate-500">Compares agent QA score before & after coaching cutoff date</p>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input type="date" value="${esc(uiState.qaCoachingDate)}" onchange="uiState.qaCoachingDate=this.value; renderApp()" class="text-[11px] border border-slate-200 rounded-lg px-2 py-1 bg-slate-50 font-semibold" title="Coaching Intervention Date" />
+                  <button onclick="exportChartPng('chart-14-coaching','chart14_coaching_impact')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500" title="Export PNG"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+                </div>
+              </div>
+              <div class="h-72"><canvas id="chart-14-coaching"></canvas></div>
+            </div>
+          </div>
+        `;
+      }
+
       return `
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div class="flex items-center justify-between mb-3">
-              <div>
-                <h3 class="font-bold text-slate-900 text-sm">Score & Audit Volume Trend</h3>
-                <p class="text-xs text-slate-500">Daily average QA score (%) vs number of audited interactions</p>
-              </div>
-              ${badgeHtml('Time Series', 'indigo')}
+        <div class="space-y-4">
+          <!-- Sub-Navigation & Configurable QA Target -->
+          <div class="bg-white rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${subTabs.map((st) => `
+                <button onclick="uiState.qaChartSubView='${st.id}'; renderApp()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${uiState.qaChartSubView === st.id ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                  <i data-lucide="${st.icon}" class="w-3.5 h-3.5"></i> ${st.label}
+                </button>
+              `).join('')}
             </div>
-            <div class="h-64"><canvas id="chart-qa-trend"></canvas></div>
-          </div>
-
-          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div class="flex items-center justify-between mb-3">
-              <div>
-                <h3 class="font-bold text-slate-900 text-sm">Score Distribution Breakdown</h3>
-                <p class="text-xs text-slate-500">Share of 100% passes vs coaching & critical-fail ranges</p>
-              </div>
-              ${badgeHtml(`${filtered.length} Audits`, 'emerald')}
+            <div class="flex items-center gap-2">
+              <label class="flex items-center gap-1.5 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+                QA Target Line:
+                <input type="number" min="50" max="100" value="${qaTarget}" onchange="updateQaTarget(this.value)" class="w-11 text-center font-bold text-indigo-600 bg-transparent focus:outline-none" />%
+              </label>
             </div>
-            <div class="h-64"><canvas id="chart-qa-scoredist"></canvas></div>
           </div>
-
-          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div class="flex items-center justify-between mb-3">
-              <div>
-                <h3 class="font-bold text-slate-900 text-sm">Top Failed QA Attributes</h3>
-                <p class="text-xs text-slate-500">Most frequent quality errors across filtered evaluations</p>
-              </div>
-              ${badgeHtml('Root Cause', 'rose')}
-            </div>
-            <div class="h-64"><canvas id="chart-qa-toperrors"></canvas></div>
-          </div>
-
-          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div class="flex items-center justify-between mb-3">
-              <div>
-                <h3 class="font-bold text-slate-900 text-sm">${uiState.qaAgent === 'All Agents' ? 'Agent Performance Comparison (Top 10)' : 'Channel Performance Breakdown'}</h3>
-                <p class="text-xs text-slate-500">${uiState.qaAgent === 'All Agents' ? 'Average score (%) by agent across filtered audits' : 'Average score (%) and volume by channel'}</p>
-              </div>
-              ${badgeHtml('Comparison', 'amber')}
-            </div>
-            <div class="h-64"><canvas id="chart-qa-compare"></canvas></div>
-          </div>
+          ${bodyHtml}
         </div>
       `;
     }
 
-    function initQaAnalysisCharts(filtered, errRankings) {
-      if (!window.Chart || !filtered.length) return;
+    function toggleTrendCat(cat) {
+      if (uiState.qaTrendHiddenCats.includes(cat)) {
+        uiState.qaTrendHiddenCats = uiState.qaTrendHiddenCats.filter((c) => c !== cat);
+      } else {
+        uiState.qaTrendHiddenCats = [...uiState.qaTrendHiddenCats, cat];
+      }
+      renderApp();
+    }
 
-      const dateMap = {};
-      filtered.forEach((ev) => {
-        const d = safeParseDate(ev.date || ev.created_at) || 'Unknown';
-        if (!dateMap[d]) dateMap[d] = { sum: 0, count: 0 };
-        dateMap[d].sum += parseScoreNum(ev.Final_Score);
-        dateMap[d].count += 1;
+    function initQaAnalysisCharts(filtered) {
+      if (!window.Chart || !filtered.length) return;
+      const bundle = computeAnalyticsBundle(filtered);
+      const agents = Array.from(new Set(filtered.map((e) => e.Agent_Name).filter(Boolean))).sort();
+      const activeAgent = uiState.qaAgent !== 'All Agents' ? uiState.qaAgent : (agents[0] || 'Abdelrahman Fathy');
+
+      if (uiState.qaChartSubView === 'team') {
+        buildChart1OverallTrend('chart-1-trend', filtered, uiState.qaTrendGranularity);
+        buildChart2TeamComparison('chart-2-team', bundle);
+        buildChart3ErrorDonut('chart-3-errdist', bundle);
+        buildChart4ErrorTrend('chart-4-errtrend', bundle);
+        buildChart5PerfDistribution('chart-5-bands', bundle);
+      } else if (uiState.qaChartSubView === 'agent') {
+        buildChart6AgentRanking('chart-6-rank', bundle, 15);
+        buildChart7AgentTrend('chart-7-agenttrend', filtered, activeAgent);
+        buildChart8CompetencyRadar('chart-8-radar', filtered, activeAgent);
+        buildChart9AgentVsTeam('chart-9-vsteam', bundle);
+        buildChart10AgentErrorFreq('chart-10-errfreq', bundle);
+      } else {
+        buildChart11Pareto('chart-11-pareto', bundle);
+        buildChart12Scatter('chart-12-scatter', bundle);
+        buildChart13CalibrationTrend('chart-13-cal');
+        buildChart14CoachingImpact('chart-14-coaching', filtered);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 8b. INDIVIDUAL CHART BUILDERS (CHARTS 1 THROUGH 14)
+    // -------------------------------------------------------------------------
+    function buildChart1OverallTrend(canvasId, rows, granularity) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const qaTarget = appData.config.qaTarget || 90;
+      const teams = Array.from(new Set(rows.map((r) => r.teamName || 'T1 General'))).sort();
+      const periods = Array.from(new Set(rows.map((r) => getPeriodKey(safeParseDate(r.date || r.created_at), granularity)).filter((p) => p !== 'Unknown'))).sort();
+
+      const datasets = teams.map((team, idx) => {
+        const dataPts = periods.map((p) => {
+          const sub = rows.filter((r) => (r.teamName || 'T1 General') === team && getPeriodKey(safeParseDate(r.date || r.created_at), granularity) === p && hasValidScore(r));
+          if (!sub.length) return null;
+          return Math.round((sub.reduce((a, b) => a + parseScoreNum(b.Final_Score), 0) / sub.length) * 10) / 10;
+        });
+        return {
+          label: team,
+          data: dataPts,
+          borderColor: CHART_COLORS[idx % CHART_COLORS.length],
+          backgroundColor: CHART_COLORS[idx % CHART_COLORS.length],
+          borderWidth: 2.5,
+          tension: 0.3,
+          spanGaps: true
+        };
       });
-      const sortedDates = Object.keys(dateMap).sort();
-      const ctxTrend = document.getElementById('chart-qa-trend');
-      if (ctxTrend) {
-        chartInstances.qaTrend = new Chart(ctxTrend, {
-          type: 'bar',
-          data: {
-            labels: sortedDates.map((d) => d.slice(5)),
-            datasets: [
-              {
-                type: 'line',
-                label: 'Avg Score (%)',
-                data: sortedDates.map((d) => Math.round((dateMap[d].sum / dateMap[d].count) * 10) / 10),
-                borderColor: '#4f46e5',
-                backgroundColor: '#4f46e5',
-                borderWidth: 2.5,
-                tension: 0.3,
-                yAxisID: 'y'
-              },
-              {
-                type: 'bar',
-                label: 'Audits',
-                data: sortedDates.map((d) => dateMap[d].count),
-                backgroundColor: 'rgba(16, 185, 129, 0.25)',
-                borderColor: '#10b981',
-                borderWidth: 1,
-                borderRadius: 6,
-                yAxisID: 'y1'
+
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'line',
+        data: { labels: periods, datasets },
+        plugins: [targetLinePlugin],
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            targetLinePlugin: { value: qaTarget, label: `Target ${qaTarget}%`, color: '#ef4444' },
+            tooltip: {
+              callbacks: {
+                afterLabel: (c) => {
+                  const prev = c.dataIndex > 0 ? c.dataset.data[c.dataIndex - 1] : null;
+                  if (prev === null || prev === undefined || c.raw === null) return '';
+                  const diff = Math.round((c.raw - prev) * 10) / 10;
+                  return `Change vs prev: ${diff >= 0 ? '+' : ''}${diff} pts`;
+                }
               }
-            ]
+            }
           },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-              y: { min: 0, max: 100, position: 'left' },
-              y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false } }
+          scales: { y: { min: 50, max: 105 } }
+        }
+      });
+    }
+
+    function buildChart2TeamComparison(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const qaTarget = appData.config.qaTarget || 90;
+      const items = bundle.teamComparison;
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: items.map((t) => `${t.team} (${t.audits} audits)`),
+          datasets: [{
+            label: 'Avg QA Score (%)',
+            data: items.map((t) => t.avg),
+            backgroundColor: items.map((t) => (t.avg >= qaTarget ? '#10b981' : '#f43f5e')),
+            borderRadius: 6
+          }]
+        },
+        plugins: [targetLinePlugin],
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_, els) => {
+            if (els.length) drillDownToTeam(items[els[0].index].team);
+          },
+          plugins: {
+            legend: { display: false },
+            targetLinePlugin: { value: qaTarget, axis: 'x', label: `Target ${qaTarget}%`, color: '#4f46e5' },
+            tooltip: {
+              callbacks: {
+                label: (c) => {
+                  const t = items[c.dataIndex];
+                  return `Avg: ${t.avg}% | Audits: ${t.audits} | Errors: ${t.errors}`;
+                }
+              }
+            }
+          },
+          scales: { x: { min: 0, max: 100 } }
+        }
+      });
+    }
+
+    function buildChart3ErrorDonut(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const cats = bundle.catSorted;
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'doughnut',
+        data: {
+          labels: cats.length ? cats.map(([c, cnt]) => `${c} (${cnt})`) : ['No Errors'],
+          datasets: [{
+            data: cats.length ? cats.map(([, cnt]) => cnt) : [1],
+            backgroundColor: cats.length ? cats.map((_, i) => CHART_COLORS[i % CHART_COLORS.length]) : ['#10b981'],
+            borderWidth: 2,
+            borderColor: '#ffffff'
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '58%',
+          onClick: (_, els) => {
+            if (els.length && cats[els[0].index]) drillDownToCategory(cats[els[0].index][0]);
+          },
+          plugins: {
+            legend: { position: 'right', labels: { boxWidth: 11, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (c) => {
+                  if (!cats.length) return 'Zero Errors';
+                  const [name, cnt] = cats[c.dataIndex];
+                  const pct = bundle.totalErrors ? Math.round((cnt / bundle.totalErrors) * 1000) / 10 : 0;
+                  return `${name}: ${cnt} errors (${pct}%)`;
+                }
+              }
             }
           }
-        });
-      }
-
-      const buckets = { '100% Perfect': 0, '90% – 99%': 0, '80% – 89%': 0, 'Below 80%': 0 };
-      filtered.forEach((ev) => {
-        const s = parseScoreNum(ev.Final_Score);
-        if (s >= 100) buckets['100% Perfect']++;
-        else if (s >= 90) buckets['90% – 99%']++;
-        else if (s >= 80) buckets['80% – 89%']++;
-        else buckets['Below 80%']++;
+        }
       });
-      const ctxDist = document.getElementById('chart-qa-scoredist');
-      if (ctxDist) {
-        chartInstances.qaScoreDist = new Chart(ctxDist, {
-          type: 'doughnut',
-          data: {
-            labels: Object.keys(buckets),
-            datasets: [{
-              data: Object.values(buckets),
-              backgroundColor: ['#10b981', '#4f46e5', '#f59e0b', '#f43f5e'],
-              borderWidth: 2,
-              borderColor: '#ffffff'
-            }]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            cutout: '62%',
-            plugins: { legend: { position: 'right', labels: { boxWidth: 12, font: { size: 11 } } } }
-          }
-        });
-      }
+    }
 
-      const topErrs = errRankings.slice(0, 8);
-      const ctxErr = document.getElementById('chart-qa-toperrors');
-      if (ctxErr) {
-        chartInstances.qaTopErr = new Chart(ctxErr, {
-          type: 'bar',
-          data: {
-            labels: topErrs.length ? topErrs.map((e) => e[0]) : ['No Errors'],
-            datasets: [{
-              label: 'Failure Count',
-              data: topErrs.length ? topErrs.map((e) => e[1]) : [0],
-              backgroundColor: '#f43f5e',
-              borderRadius: 6
-            }]
-          },
-          options: {
-            indexAxis: 'y',
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: { legend: { display: false } },
-            scales: { x: { beginAtZero: true, ticks: { precision: 0 } } }
-          }
-        });
-      }
+    function buildChart4ErrorTrend(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const periods = Object.keys(bundle.catPeriodMap).sort();
+      const topCats = bundle.catSorted.slice(0, 6).map(([c]) => c).filter((c) => !uiState.qaTrendHiddenCats.includes(c));
+      const datasets = topCats.map((cat, idx) => ({
+        label: cat,
+        data: periods.map((p) => bundle.catPeriodMap[p]?.[cat] || 0),
+        borderColor: CHART_COLORS[idx % CHART_COLORS.length],
+        backgroundColor: CHART_COLORS[idx % CHART_COLORS.length],
+        borderWidth: 2,
+        tension: 0.3
+      }));
 
-      const cmpMap = {};
-      const byAgent = uiState.qaAgent === 'All Agents';
-      filtered.forEach((ev) => {
-        const key = byAgent ? (ev.Agent_Name || 'Unknown') : (ev.Channel || 'Other');
-        if (!cmpMap[key]) cmpMap[key] = { sum: 0, count: 0 };
-        cmpMap[key].sum += parseScoreNum(ev.Final_Score);
-        cmpMap[key].count += 1;
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'line',
+        data: { labels: periods, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+        }
       });
-      const cmpEntries = Object.entries(cmpMap)
-        .map(([k, v]) => ({ label: k, avg: Math.round((v.sum / v.count) * 10) / 10, count: v.count }))
-        .sort((a, b) => b.count - a.count)
+    }
+
+    function buildChart5PerfDistribution(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const teams = Object.keys(bundle.bandsByTeam);
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: teams,
+          datasets: [
+            { label: '95–100% Excellent', data: teams.map((t) => bundle.bandsByTeam[t].excellent), backgroundColor: '#10b981', borderRadius: 4 },
+            { label: '90–94% Meets', data: teams.map((t) => bundle.bandsByTeam[t].meets), backgroundColor: '#4f46e5', borderRadius: 4 },
+            { label: '80–89% Needs Impr.', data: teams.map((t) => bundle.bandsByTeam[t].needs), backgroundColor: '#f59e0b', borderRadius: 4 },
+            { label: 'Below 80%', data: teams.map((t) => bundle.bandsByTeam[t].below), backgroundColor: '#f43f5e', borderRadius: 4 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, ticks: { precision: 0 } } },
+          plugins: {
+            tooltip: {
+              callbacks: {
+                label: (c) => {
+                  const tot = bundle.bandsByTeam[teams[c.dataIndex]]?.total || 1;
+                  const pct = Math.round((c.raw / tot) * 100);
+                  return `${c.dataset.label}: ${c.raw} agents (${pct}%)`;
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function buildChart6AgentRanking(canvasId, bundle, limit = 15) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const qaTarget = appData.config.qaTarget || 90;
+      const items = bundle.agentRanking.slice(0, limit);
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: items.map((a) => `${a.agent} (${a.audits})`),
+          datasets: [{
+            label: 'Avg QA Score (%)',
+            data: items.map((a) => a.avg),
+            backgroundColor: items.map((a) => (a.avg >= qaTarget ? '#10b981' : '#f43f5e')),
+            borderRadius: 6
+          }]
+        },
+        plugins: [targetLinePlugin],
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_, els) => {
+            if (els.length) drillDownToAgent(items[els[0].index].agent);
+          },
+          plugins: {
+            legend: { display: false },
+            targetLinePlugin: { value: qaTarget, axis: 'x', label: `Target ${qaTarget}%`, color: '#4f46e5' },
+            tooltip: {
+              callbacks: {
+                label: (c) => {
+                  const a = items[c.dataIndex];
+                  return `Avg: ${a.avg}% | Audits: ${a.audits} | Errors: ${a.errors} | Team: ${a.team}`;
+                }
+              }
+            }
+          },
+          scales: { x: { min: 0, max: 100 } }
+        }
+      });
+    }
+
+    function buildChart7AgentTrend(canvasId, rows, agentName) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const qaTarget = appData.config.qaTarget || 90;
+      const gran = uiState.qaTrendGranularity === 'Annual' ? 'Month' : uiState.qaTrendGranularity;
+      const periods = Array.from(new Set(rows.map((r) => getPeriodKey(safeParseDate(r.date || r.created_at), gran)).filter((p) => p !== 'Unknown'))).sort();
+
+      const agentPts = periods.map((p) => {
+        const sub = rows.filter((r) => r.Agent_Name === agentName && getPeriodKey(safeParseDate(r.date || r.created_at), gran) === p && hasValidScore(r));
+        return sub.length ? Math.round((sub.reduce((a, b) => a + parseScoreNum(b.Final_Score), 0) / sub.length) * 10) / 10 : null;
+      });
+      const teamPts = periods.map((p) => {
+        const sub = rows.filter((r) => getPeriodKey(safeParseDate(r.date || r.created_at), gran) === p && hasValidScore(r));
+        return sub.length ? Math.round((sub.reduce((a, b) => a + parseScoreNum(b.Final_Score), 0) / sub.length) * 10) / 10 : null;
+      });
+
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: periods,
+          datasets: [
+            { label: agentName, data: agentPts, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.12)', fill: true, borderWidth: 3, tension: 0.3, spanGaps: true },
+            { label: 'Team Average', data: teamPts, borderColor: '#94a3b8', borderDash: [5, 5], borderWidth: 2, tension: 0.3, spanGaps: true }
+          ]
+        },
+        plugins: [targetLinePlugin],
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { targetLinePlugin: { value: qaTarget, label: `Target ${qaTarget}%`, color: '#ef4444' } },
+          scales: { y: { min: 40, max: 105 } }
+        }
+      });
+    }
+
+    function buildChart8CompetencyRadar(canvasId, rows, agentName) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const agentRows = rows.filter((r) => r.Agent_Name === agentName);
+      const agentComps = computeCompetencyScores(agentRows);
+      const teamComps = computeCompetencyScores(rows);
+
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'radar',
+        data: {
+          labels: agentComps.map((c) => c.label),
+          datasets: [
+            { label: agentName, data: agentComps.map((c) => c.score), borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,0.25)', borderWidth: 2.5 },
+            { label: 'Team Average', data: teamComps.map((c) => c.score), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.12)', borderWidth: 2, borderDash: [4, 4] }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { r: { min: 0, max: 100, ticks: { stepSize: 20 } } }
+        }
+      });
+    }
+
+    function buildChart9AgentVsTeam(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const items = bundle.agentRanking.slice(0, 10);
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: items.map((a) => a.agent),
+          datasets: [
+            { label: 'Agent Avg (%)', data: items.map((a) => a.avg), backgroundColor: items.map((a) => (a.delta >= 0 ? '#10b981' : '#f43f5e')), borderRadius: 5 },
+            { label: 'Team Avg (%)', data: items.map((a) => a.teamAvg), backgroundColor: '#cbd5e1', borderRadius: 5 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { min: 0, max: 105 } },
+          plugins: {
+            tooltip: {
+              callbacks: {
+                afterBody: (itemsCtx) => {
+                  const a = items[itemsCtx[0].dataIndex];
+                  return `Variance vs Team: ${a.delta >= 0 ? '+' : ''}${a.delta} pts`;
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function buildChart10AgentErrorFreq(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const topAgents = [...bundle.agentRanking].sort((a, b) => b.errors - a.errors).slice(0, 12);
+      const cats = bundle.catSorted.slice(0, 6).map(([c]) => c);
+      const datasets = cats.map((cat, idx) => ({
+        label: cat,
+        data: topAgents.map((a) => bundle.agentCatMap[a.agent]?.[cat] || 0),
+        backgroundColor: CHART_COLORS[idx % CHART_COLORS.length],
+        borderRadius: 3
+      }));
+
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'bar',
+        data: { labels: topAgents.map((a) => `${a.agent} (${a.errors})`), datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, ticks: { precision: 0 } } }
+        }
+      });
+    }
+
+    function buildChart11Pareto(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const p = bundle.pareto;
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: p.length ? p.map((x) => x.cat) : ['No Errors'],
+          datasets: [
+            {
+              type: 'bar',
+              label: 'Error Count',
+              data: p.length ? p.map((x) => x.count) : [0],
+              backgroundColor: p.map((x) => (x.cumPct <= 82 ? '#f43f5e' : '#94a3b8')),
+              borderRadius: 6,
+              yAxisID: 'y'
+            },
+            {
+              type: 'line',
+              label: 'Cumulative %',
+              data: p.length ? p.map((x) => x.cumPct) : [0],
+              borderColor: '#4f46e5',
+              backgroundColor: '#4f46e5',
+              borderWidth: 2.5,
+              tension: 0.25,
+              yAxisID: 'y1'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: { beginAtZero: true, position: 'left', ticks: { precision: 0 } },
+            y1: { min: 0, max: 100, position: 'right', grid: { drawOnChartArea: false } }
+          }
+        }
+      });
+    }
+
+    function buildChart12Scatter(canvasId, bundle) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const pts = bundle.agentRanking.map((a) => ({ x: a.errors, y: a.avg, agent: a.agent, audits: a.audits, team: a.team }));
+      const qaTarget = appData.config.qaTarget || 90;
+
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'scatter',
+        data: {
+          datasets: [{
+            label: 'Agents (Click dot to inspect)',
+            data: pts,
+            backgroundColor: pts.map((p) => (p.y >= qaTarget ? 'rgba(16,185,129,0.85)' : 'rgba(244,63,94,0.85)')),
+            pointRadius: 7,
+            pointHoverRadius: 9
+          }]
+        },
+        plugins: [targetLinePlugin],
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_, els) => {
+            if (els.length) drillDownToAgent(pts[els[0].index].agent);
+          },
+          plugins: {
+            targetLinePlugin: { value: qaTarget, label: `Target ${qaTarget}%`, color: '#4f46e5' },
+            tooltip: {
+              callbacks: {
+                label: (c) => {
+                  const p = pts[c.dataIndex];
+                  return `${p.agent} (${p.team}): Score ${p.y}% | ${p.x} Errors | ${p.audits} Audits`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: { beginAtZero: true, title: { display: true, text: 'Total Error Count' }, ticks: { precision: 0 } },
+            y: { min: 0, max: 105, title: { display: true, text: 'Average QA Score (%)' } }
+          }
+        }
+      });
+    }
+
+    function buildChart13CalibrationTrend(canvasId) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const activeYear = appData.config.activeYear;
+      const calTarget = appData.config.calTarget || 90;
+      const cals = appData.calibrations.filter((c) => c.year === activeYear).sort((a, b) => a.date.localeCompare(b.date));
+      const dates = Array.from(new Set(cals.map((c) => c.date))).sort();
+
+      const mxPts = dates.map((d) => {
+        const f = cals.find((c) => c.program === 'MX' && c.date === d);
+        return f ? f.alignmentScore : null;
+      });
+      const winsPts = dates.map((d) => {
+        const f = cals.find((c) => c.program === 'Wins' && c.date === d);
+        return f ? f.alignmentScore : null;
+      });
+
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: dates.map((d) => d.slice(5)),
+          datasets: [
+            { label: 'MX Alignment (%)', data: mxPts, borderColor: '#4f46e5', backgroundColor: '#4f46e5', borderWidth: 2.5, tension: 0.3, spanGaps: true },
+            { label: 'Wins Alignment (%)', data: winsPts, borderColor: '#10b981', backgroundColor: '#10b981', borderWidth: 2.5, tension: 0.3, spanGaps: true }
+          ]
+        },
+        plugins: [targetLinePlugin],
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { targetLinePlugin: { value: calTarget, label: `Target ${calTarget}%`, color: '#f59e0b' } },
+          scales: { y: { min: 70, max: 100 } }
+        }
+      });
+    }
+
+    function buildChart14CoachingImpact(canvasId, rows) {
+      const ctx = document.getElementById(canvasId);
+      if (!ctx) return;
+      const cutoff = uiState.qaCoachingDate || '2026-11-18';
+      const byAgent = {};
+
+      rows.forEach((ev) => {
+        if (!hasValidScore(ev)) return;
+        const d = safeParseDate(ev.date || ev.created_at);
+        if (!d) return;
+        const ag = ev.Agent_Name || 'Unknown';
+        if (!byAgent[ag]) byAgent[ag] = { beforeSum: 0, beforeCnt: 0, afterSum: 0, afterCnt: 0 };
+        const sc = parseScoreNum(ev.Final_Score);
+        if (d < cutoff) {
+          byAgent[ag].beforeSum += sc;
+          byAgent[ag].beforeCnt++;
+        } else {
+          byAgent[ag].afterSum += sc;
+          byAgent[ag].afterCnt++;
+        }
+      });
+
+      const entries = Object.entries(byAgent)
+        .filter(([, v]) => v.beforeCnt > 0 || v.afterCnt > 0)
+        .map(([ag, v]) => {
+          const before = v.beforeCnt ? Math.round((v.beforeSum / v.beforeCnt) * 10) / 10 : null;
+          const after = v.afterCnt ? Math.round((v.afterSum / v.afterCnt) * 10) / 10 : null;
+          const diff = before !== null && after !== null ? Math.round((after - before) * 10) / 10 : null;
+          return { agent: ag, before, after, diff };
+        })
         .slice(0, 10);
 
-      const ctxCmp = document.getElementById('chart-qa-compare');
-      if (ctxCmp) {
-        chartInstances.qaCompare = new Chart(ctxCmp, {
-          type: 'bar',
-          data: {
-            labels: cmpEntries.map((c) => c.label),
-            datasets: [{
-              label: 'Avg Score (%)',
-              data: cmpEntries.map((c) => c.avg),
-              backgroundColor: cmpEntries.map((c) => c.avg >= 90 ? '#10b981' : c.avg >= 80 ? '#f59e0b' : '#f43f5e'),
-              borderRadius: 6
-            }]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: { legend: { display: false } },
-            scales: { y: { min: 0, max: 100 } }
+      chartInstances[canvasId] = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: entries.map((e) => e.agent),
+          datasets: [
+            { label: `Before (${cutoff})`, data: entries.map((e) => e.before), backgroundColor: '#94a3b8', borderRadius: 5 },
+            { label: `After (${cutoff})`, data: entries.map((e) => e.after), backgroundColor: '#10b981', borderRadius: 5 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { min: 0, max: 105 } },
+          plugins: {
+            tooltip: {
+              callbacks: {
+                afterBody: (itemsCtx) => {
+                  const e = entries[itemsCtx[0].dataIndex];
+                  if (e.diff === null) return 'Needs audits both before & after cutoff date';
+                  return `Coaching Impact: ${e.diff >= 0 ? '+' : ''}${e.diff} pts`;
+                }
+              }
+            }
           }
-        });
-      }
+        }
+      });
     }
 
     function renderQaTabTickets(filtered) {

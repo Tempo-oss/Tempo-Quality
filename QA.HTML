@@ -475,6 +475,14 @@
       // ISO YYYY-MM-DD
       const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
       if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+      // MM-DD-YYYY (e.g. 11-16-2026, 9-25-2026)
+      const mdyDash = s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})/);
+      if (mdyDash) {
+        const p1 = Number(mdyDash[1]), p2 = Number(mdyDash[2]);
+        const mon = p1 > 12 ? p2 : p1;
+        const day = p1 > 12 ? p1 : p2;
+        if (mon >= 1 && mon <= 12) return `${mdyDash[3]}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      }
       // DD/MM/YYYY
       const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
       if (dmy) {
@@ -2710,8 +2718,11 @@
 
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="text-xs text-slate-500 font-medium">Scoring Rules: <strong>1 Highlight = 90%</strong> • <strong>2 Highlights = 80%</strong> • <strong>&gt;2 Critical Errors = 0%</strong> • Other = <strong>Flagged</strong></div>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <button onclick="exportAtaCsv()" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold">Export CSV</button>
+            <button onclick="openAtaBulkUploadModal()" class="px-3.5 py-2 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center gap-1.5">
+              <i data-lucide="upload" class="w-3.5 h-3.5"></i> Bulk Upload ATA
+            </button>
             <button onclick="uiState.ataShowForm=!uiState.ataShowForm; uiState.ataEditId=null; renderAtaTracker()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5">
               <i data-lucide="plus" class="w-4 h-4"></i> Add New Audit
             </button>
@@ -2785,7 +2796,11 @@
               <option value="All">All Roles</option><option value="QA Team Member" ${f.roleFilter==='QA Team Member'?'selected':''}>QA Team Member</option><option value="Team Leader" ${f.roleFilter==='Team Leader'?'selected':''}>Team Leader</option>
             </select>
             <select onchange="setTabFilter('ata','errorFilter',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
-              <option value="All">All Types</option><option value="Highlight" ${f.errorFilter==='Highlight'?'selected':''}>Highlight</option><option value="Critical Error" ${f.errorFilter==='Critical Error'?'selected':''}>Critical Error</option><option value="Flagged" ${f.errorFilter==='Flagged'?'selected':''}>Flagged for Review</option>
+              <option value="All">All Types</option>
+              <option value="Aligned" ${f.errorFilter==='Aligned'?'selected':''}>Aligned (100%)</option>
+              <option value="Highlight" ${f.errorFilter==='Highlight'?'selected':''}>Highlight</option>
+              <option value="Critical Error" ${f.errorFilter==='Critical Error'?'selected':''}>Critical Error</option>
+              <option value="Flagged" ${f.errorFilter==='Flagged'?'selected':''}>Flagged for Review</option>
             </select>
             <select onchange="setTabFilter('ata','sort',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
               <option value="date_desc" ${f.sort==='date_desc'?'selected':''}>Sort: Newest Date</option>
@@ -2811,9 +2826,9 @@
                     <td class="px-3 py-2.5">${esc(a.employeeRole)}</td>
                     <td class="px-3 py-2.5"><a href="${esc(a.ticketUrl)}" target="_blank" rel="noopener" class="text-indigo-600 font-semibold hover:underline">Open ↗</a></td>
                     <td class="px-3 py-2.5 text-right">${a.auditorScore}% / ${a.myScore}%</td>
-                    <td class="px-3 py-2.5">${a.numAttributes} • ${esc(a.errorType)}</td>
+                    <td class="px-3 py-2.5">${a.errorType === 'Aligned' ? '<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold text-[10px]">Aligned</span>' : `${a.numAttributes} • ${esc(a.errorType)}`}</td>
                     <td class="px-3 py-2.5 text-right font-bold ${a.flagged ? 'text-amber-600' : a.alignmentScore >= 80 ? 'text-emerald-600' : 'text-rose-600'}">${a.flagged ? 'Flagged' : a.alignmentScore + '%'}</td>
-                    <td class="px-3 py-2.5 max-w-xs"><strong class="text-slate-800">${esc(a.areaOfConcern)}:</strong> <span class="text-slate-600">${esc(a.feedback)}</span></td>
+                    <td class="px-3 py-2.5 max-w-xs">${a.areaOfConcern || a.feedback ? `${a.areaOfConcern ? `<strong class="text-slate-800">${esc(a.areaOfConcern)}${a.feedback ? ':' : ''}</strong> ` : ''}<span class="text-slate-600">${esc(a.feedback)}</span>` : '<span class="text-slate-400">—</span>'}</td>
                     <td class="px-3 py-2.5 text-right whitespace-nowrap">
                       <button onclick="uiState.ataEditId='${a.id}'; uiState.ataShowForm=true; renderAtaTracker()" class="text-indigo-600 font-semibold mr-2">Edit</button>
                       ${appData.config.currentUserRole === 'Admin' ? `<button onclick="deleteAta('${a.id}')" class="text-rose-600 font-semibold">Del</button>` : ''}
@@ -2890,6 +2905,267 @@
       const rows = appData.ataAudits.filter((a) => !isExcludedAta(a));
       downloadCSV('ATA_Audits.csv', ['Date', 'Auditor', 'Audited Employee', 'Role', 'Ticket URL', 'Auditor Score', 'My Score', 'Attributes', 'Error Type', 'Alignment', 'Area of Concern', 'Feedback'],
         rows.map((a) => [a.auditDate, a.auditorName, a.auditedEmployee, a.employeeRole, a.ticketUrl, a.auditorScore, a.myScore, a.numAttributes, a.errorType, a.flagged ? 'Flagged' : a.alignmentScore + '%', a.areaOfConcern, a.feedback]));
+    }
+
+    function openAtaBulkUploadModal() {
+      openModal(`
+        <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="font-bold text-slate-900 text-base">Bulk Upload ATA Audits</h3>
+              <p class="text-xs text-slate-500">Supports Excel (.xlsx/.xls), CSV, or direct copy-paste from your ATA sheet (including name header rows &amp; blank date rows)</p>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Sheet / Section Name Represents</label>
+              <select id="ata-up-name-role" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+                <option value="audited">Audited Employee (e.g. "Fatma" row = Audited)</option>
+                <option value="auditor">Auditor Name (e.g. "Fatma" row = Auditor)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Import Mode</label>
+              <select id="ata-up-mode" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+                <option value="append">Append to Existing ATA Audits</option>
+                <option value="replace">Replace All ATA Audits</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Default Auditor Name (if not in sheet)</label>
+              <input id="ata-up-default-auditor" list="ata-up-mem-list" type="text" value="QA Lead" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Default Audited Employee (if no name row)</label>
+              <input id="ata-up-default-emp" list="ata-up-mem-list" type="text" value="${esc(appData.teamMembers[0]?.name || 'Fatma')}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+            </div>
+            <datalist id="ata-up-mem-list">${appData.teamMembers.map((m) => `<option value="${esc(m.name)}">`).join('')}</datalist>
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Default Employee Role</label>
+              <select id="ata-up-role" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+                <option value="QA Team Member">QA Team Member</option>
+                <option value="Team Leader">Team Leader</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Upload Excel (.xlsx / .xls) or CSV File</label>
+            <input id="ata-up-file" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" class="w-full text-xs border border-slate-300 rounded-lg p-2 bg-slate-50" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Or Paste ATA Table Rows Directly</label>
+            <textarea id="ata-up-paste" rows="6" placeholder="Fatma&#10;Ticket URL&#9;Auditor score&#9;My Score&#9;Alignment Score&#9;Area Of Concern&#9;Feedback/Comment&#9;Date&#10;https://...&#9;100%&#9;100%&#9;100%&#9;&#9;&#9;11-16-2026" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono"></textarea>
+          </div>
+          <div class="flex justify-end gap-2">
+            <button onclick="closeModal()" class="px-4 py-2 text-xs font-semibold text-slate-600">Cancel</button>
+            <button onclick="processAtaBulkUpload()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Import ATA Audits</button>
+          </div>
+        </div>`);
+    }
+
+    function parseAtaPct(raw) {
+      if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+      const s = String(raw).trim();
+      const m = s.match(/-?\d+(\.\d+)?/);
+      if (!m) return null;
+      let val = Number(m[0]);
+      if (!s.includes('%') && val > 0 && val <= 1) val = Math.round(val * 1000) / 10;
+      return val;
+    }
+
+    function parseAtaMatrix(matrix, opts) {
+      const records = [];
+      let skippedEmpty = 0;
+      let currentSectionName = opts.sheetTabName || '';
+      let headerMap = null;
+
+      const findHeader = (row) => {
+        const map = {};
+        row.forEach((cell, idx) => {
+          const n = normHeader(cell);
+          if (n) map[n] = idx;
+        });
+        if (map.ticketurl !== undefined || (map.auditorscore !== undefined && map.myscore !== undefined)) {
+          return map;
+        }
+        return null;
+      };
+
+      const getCol = (row, ...keys) => {
+        if (!headerMap) return '';
+        for (const k of keys) {
+          const idx = headerMap[normHeader(k)];
+          if (idx !== undefined && row[idx] !== undefined && row[idx] !== null) {
+            return cleanMojibake(row[idx]);
+          }
+        }
+        return '';
+      };
+
+      for (let i = 0; i < matrix.length; i++) {
+        const row = matrix[i];
+        if (!row || !row.length) continue;
+        const nonEmpty = row.map((c) => cleanMojibake(c)).filter(Boolean);
+        if (!nonEmpty.length) continue;
+
+        // Detect column header row
+        const maybeHeader = findHeader(row);
+        if (maybeHeader) {
+          headerMap = maybeHeader;
+          continue;
+        }
+
+        // Detect single-cell section name row (e.g. "Fatma") above a block
+        if (nonEmpty.length === 1 && !isValidHttpUrl(nonEmpty[0]) && !parseSafeDate(nonEmpty[0]) && parseAtaPct(nonEmpty[0]) === null) {
+          currentSectionName = nonEmpty[0];
+          continue;
+        }
+
+        // Fallback positional map if user pasted rows without the header line
+        if (!headerMap) {
+          headerMap = { ticketurl: 0, auditorscore: 1, myscore: 2, alignmentscore: 3, areaofconcern: 4, feedbackcomment: 5, date: 6 };
+        }
+
+        const ticketUrl = getCol(row, 'Ticket URL', 'ticket_url', 'URL');
+        const audScore = parseAtaPct(getCol(row, 'Auditor score', 'Auditor Score', 'auditor_score'));
+        const myScore = parseAtaPct(getCol(row, 'My Score', 'my_score'));
+        const alignRaw = parseAtaPct(getCol(row, 'Alignment Score', 'alignment_score', 'Alignment'));
+        const areaOfConcern = getCol(row, 'Area Of Concern', 'Area of Concern', 'area_of_concern');
+        const feedback = getCol(row, 'Feedback/Comment', 'Feedback / Comment', 'Feedback', 'Comment');
+        const dateStr = parseSafeDate(getCol(row, 'Date', 'Audit Date', 'audit_date'));
+
+        // Skip empty / template date-only rows (e.g. "\t\t\t\t\t\t9-25-2026")
+        if (!ticketUrl && audScore === null && myScore === null && alignRaw === null) {
+          skippedEmpty++;
+          continue;
+        }
+
+        const colAuditor = getCol(row, 'Auditor Name', 'Auditor');
+        const colEmployee = getCol(row, 'Audited Employee', 'Employee', 'Agent');
+        const colRole = getCol(row, 'Employee Role', 'Role') || opts.defaultRole;
+
+        let auditorName = colAuditor || opts.defaultAuditor;
+        let auditedEmployee = colEmployee || opts.defaultEmployee;
+        if (currentSectionName) {
+          if (opts.nameRole === 'auditor') auditorName = colAuditor || currentSectionName;
+          else auditedEmployee = colEmployee || currentSectionName;
+        }
+
+        if (isExcludedPerson(auditorName) || isExcludedPerson(auditedEmployee)) continue;
+
+        let alignmentScore = alignRaw;
+        let numAttributes = 0;
+        let errorType = 'Aligned';
+        let flagged = false;
+
+        if (alignmentScore === 100) {
+          numAttributes = 0;
+          errorType = 'Aligned';
+        } else if (alignmentScore === 90) {
+          numAttributes = 1;
+          errorType = 'Highlight';
+        } else if (alignmentScore === 80) {
+          numAttributes = 2;
+          errorType = 'Highlight';
+        } else if (alignmentScore === 0) {
+          numAttributes = 3;
+          errorType = 'Critical Error';
+        } else if (alignmentScore === null) {
+          if (audScore !== null && myScore !== null && audScore === myScore) {
+            alignmentScore = 100;
+            numAttributes = 0;
+            errorType = 'Aligned';
+          } else {
+            flagged = true;
+            errorType = 'Highlight';
+          }
+        } else {
+          numAttributes = areaOfConcern ? 1 : 0;
+          errorType = alignmentScore >= 80 ? 'Highlight' : 'Critical Error';
+        }
+
+        const finalDate = dateStr || new Date().toISOString().slice(0, 10);
+        records.push({
+          id: `ata-bulk-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`,
+          auditorName,
+          auditedEmployee,
+          employeeRole: colRole,
+          ticketUrl: ticketUrl || '',
+          auditorScore: audScore !== null ? audScore : 0,
+          myScore: myScore !== null ? myScore : 0,
+          numAttributes,
+          errorType,
+          alignmentScore,
+          flagged,
+          areaOfConcern,
+          feedback,
+          auditDate: finalDate,
+          week: getIsoWeek(finalDate)
+        });
+      }
+
+      return { records, skippedEmpty };
+    }
+
+    function processAtaBulkUpload() {
+      const mode = document.getElementById('ata-up-mode').value;
+      const opts = {
+        nameRole: document.getElementById('ata-up-name-role').value,
+        defaultAuditor: document.getElementById('ata-up-default-auditor').value.trim() || 'QA Lead',
+        defaultEmployee: document.getElementById('ata-up-default-emp').value.trim() || 'QA Member',
+        defaultRole: document.getElementById('ata-up-role').value
+      };
+      const fileInput = document.getElementById('ata-up-file');
+      const pasteVal = document.getElementById('ata-up-paste').value.trim();
+
+      const finish = (allRecords, skippedEmpty) => {
+        if (!allRecords.length) {
+          return showToast('No valid ATA audit rows found (empty date-only rows were skipped).', 'error');
+        }
+        if (mode === 'replace') appData.ataAudits = allRecords;
+        else appData.ataAudits = [...allRecords, ...appData.ataAudits];
+        saveState();
+        closeModal();
+        renderApp();
+        showToast(`Imported ${allRecords.length} ATA audit(s)!${skippedEmpty ? ` (${skippedEmpty} blank template rows skipped)` : ''}`);
+      };
+
+      if (fileInput && fileInput.files && fileInput.files[0]) {
+        const file = fileInput.files[0];
+        const ext = file.name.split('.').pop().toLowerCase();
+        if ((ext === 'xlsx' || ext === 'xls') && window.XLSX) {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            try {
+              const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
+              let totalRecs = [], totalSkip = 0;
+              wb.SheetNames.forEach((sn) => {
+                const matrix = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' });
+                const res = parseAtaMatrix(matrix, { ...opts, sheetTabName: sn.toLowerCase().startsWith('sheet') ? '' : sn });
+                totalRecs = totalRecs.concat(res.records);
+                totalSkip += res.skippedEmpty;
+              });
+              finish(totalRecs, totalSkip);
+            } catch (err) {
+              showToast('Excel parse error: ' + err.message, 'error');
+            }
+          };
+          reader.readAsArrayBuffer(file);
+        } else {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            const res = parseAtaMatrix(parseDelimitedText(ev.target.result), opts);
+            finish(res.records, res.skippedEmpty);
+          };
+          reader.readAsText(file);
+        }
+      } else if (pasteVal) {
+        const res = parseAtaMatrix(parseDelimitedText(pasteVal), opts);
+        finish(res.records, res.skippedEmpty);
+      } else {
+        showToast('Please select a file or paste ATA table rows.', 'warning');
+      }
     }
 
     // =========================================================================

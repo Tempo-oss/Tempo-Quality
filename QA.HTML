@@ -84,10 +84,6 @@
         </div>
 
         <div class="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div class="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5">
-            <i data-lucide="calendar" class="w-3.5 h-3.5 text-indigo-600"></i>
-            <select id="global-year-select" onchange="changeActiveYear(this.value)" class="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"></select>
-          </div>
           <button onclick="navigateTo('tasks')" class="relative p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600" title="Compliance & Notifications">
             <i data-lucide="bell" class="w-4 h-4"></i>
             <span id="header-alert-badge" class="hidden absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">0</span>
@@ -211,11 +207,20 @@
       { category: '4. Business COC (20%)', name: 'Ownership and Meeting Deadline', description: 'Finishing tasks on agreed time and taking ownership for team/Tempo improvements.', targetText: '100% on-time delivery & ownership', target: 100, unit: '%', weight: 10, inverse: false }
     ];
 
-    function buildDefaultKpisForMember(memberId, year) {
+    const ALL_MONTHS_META = [
+      { code: '01', name: 'Jan' }, { code: '02', name: 'Feb' }, { code: '03', name: 'Mar' },
+      { code: '04', name: 'Apr' }, { code: '05', name: 'May' }, { code: '06', name: 'Jun' },
+      { code: '07', name: 'Jul' }, { code: '08', name: 'Aug' }, { code: '09', name: 'Sep' },
+      { code: '10', name: 'Oct' }, { code: '11', name: 'Nov' }, { code: '12', name: 'Dec' }
+    ];
+
+    function buildDefaultKpisForMember(memberId, year, monthCode = '11') {
+      const monthKey = `${year}-${monthCode}`;
       return KPI_TEMPLATE.map((t, idx) => ({
-        id: `kpi-${memberId}-${year}-${idx + 1}`,
+        id: `kpi-${memberId}-${monthKey}-${idx + 1}`,
         memberId,
         year,
+        month: monthKey,
         category: t.category,
         name: t.name,
         description: t.description,
@@ -236,7 +241,7 @@
         { id: 'hagar', name: 'Hagar', role: 'QA Specialist', focus: 'Wins Operations & Escalations', email: 'hagar@tempo.fit', avatarBg: 'bg-emerald-600' },
         { id: 'abdelghany', name: 'Abdelghany', role: 'QA Specialist', focus: 'ATA Audits & Process Compliance', email: 'abdelghany@tempo.fit', avatarBg: 'bg-amber-600' }
       ];
-      const kpis = members.flatMap((m) => buildDefaultKpisForMember(m.id, 2026));
+      const kpis = members.flatMap((m) => buildDefaultKpisForMember(m.id, 2026, '11'));
       return {
         config: {
           years: [2025, 2026],
@@ -247,7 +252,8 @@
           alignmentTarget: 90,
           weeklyTicketTarget: 4,
           weeklyAuditTarget: 4,
-          currentUserRole: 'Admin'
+          currentUserRole: 'Admin',
+          kpiSubmissionMonths: ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']
         },
         teamMembers: members,
         rawEvaluations: [],
@@ -289,8 +295,6 @@
       return defaults;
     }
 
-    let appData = loadState();
-
     function saveState() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
@@ -300,17 +304,21 @@
     }
 
     function resetCleanWorkspace() {
-      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch (err) {}
       appData = createCleanInitialState();
-      saveState();
+      uiState.tabFilters = {};
       uiState.selectedAgents = [];
       uiState.activeGroupId = '';
+      uiState.qaSearch = '';
       renderApp();
       showToast('Workspace reset to a clean state.');
     }
     window.resetCleanWorkspace = resetCleanWorkspace;
 
-    // UI State
+    let appData = loadState();
+    // UI State (Per-Tab Independent Filters)
     const uiState = {
       activeNav: 'overview',
       selectedProfileId: 'fatma',
@@ -340,27 +348,88 @@
       },
       trendPeriod: 'week', // week | month | quarter | year
       studioAgent: '',
-      ovQuarter: 'All',
-      ovMonth: 'All',
-      ovTeam: 'All',
-      ovAgent: 'All',
-      ovAuditType: 'All',
-      ataSearch: '',
-      ataRoleFilter: 'All',
-      ataErrorFilter: 'All',
-      ataSort: 'date_desc',
       ataShowForm: false,
       ataEditId: null,
-      ticketWeek: '2026-W48',
-      tdQuarter: '2026-Q4',
-      taskCat: 'All'
+      tabFilters: {}
     };
+
+    function getTabFilter(tabKey) {
+      if (!uiState.tabFilters[tabKey]) {
+        const defaultYear = appData.config.activeYear || 2026;
+        const defaults = {
+          year: 'All',
+          dateStart: '',
+          dateEnd: '',
+          search: '',
+          quarter: 'All',
+          month: 'All',
+          team: 'All',
+          agent: 'All',
+          auditType: 'All',
+          roleFilter: 'All',
+          errorFilter: 'All',
+          sort: 'date_desc',
+          week: appData.config.currentWeek,
+          memberFilter: 'All',
+          tdQuarter: appData.config.currentQuarter,
+          selectedMonth: '11',
+          editingMonths: false,
+          category: 'All'
+        };
+        if (tabKey === 'overview' || tabKey.startsWith('cal-') || tabKey.startsWith('kpi-')) {
+          defaults.year = defaultYear;
+        }
+        uiState.tabFilters[tabKey] = defaults;
+      }
+      return uiState.tabFilters[tabKey];
+    }
+
+    function setTabFilter(tabKey, field, value) {
+      const f = getTabFilter(tabKey);
+      f[field] = value;
+    }
 
     const chartInstances = {};
 
     // =========================================================================
     // 2. UTILITIES (MOJIBAKE, DATES, WEEK, SCORING, CHARTS, CLIPBOARD)
     // =========================================================================
+    function matchesDateRange(dateStr, start, end) {
+      if (!start && !end) return true;
+      if (!dateStr) return false;
+      if (start && dateStr < start) return false;
+      if (end && dateStr > end) return false;
+      return true;
+    }
+
+    function tabYearSelectHtml(tabKey, onChangeFn, includeAll = true) {
+      const f = getTabFilter(tabKey);
+      return `
+        <div class="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+          <i data-lucide="calendar" class="w-3.5 h-3.5 text-indigo-600"></i>
+          <select onchange="setTabFilter('${tabKey}','year', this.value==='All' ? 'All' : Number(this.value)); ${onChangeFn}" class="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer">
+            ${includeAll ? `<option value="All" ${f.year==='All'?'selected':''}>All Years</option>` : ''}
+            ${appData.config.years.map((y) => `<option value="${y}" ${Number(f.year)===y?'selected':''}>Year ${y}</option>`).join('')}
+          </select>
+        </div>`;
+    }
+
+    function tabDateRangeBarHtml(tabKey, onChangeFn, label = 'Custom Date Range:') {
+      const f = getTabFilter(tabKey);
+      const sVal = f.dateStart || '';
+      const eVal = f.dateEnd || '';
+      const hasVal = Boolean(sVal || eVal);
+      return `
+        <div class="flex flex-wrap items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+          <i data-lucide="calendar-range" class="w-3.5 h-3.5 text-indigo-600"></i>
+          <span class="text-[11px] font-bold text-slate-600">${esc(label)}</span>
+          <input type="date" value="${esc(sVal)}" onchange="setTabFilter('${tabKey}','dateStart',this.value); ${onChangeFn}" class="text-xs border border-slate-200 rounded px-2 py-0.5 bg-white" />
+          <span class="text-[11px] text-slate-400">to</span>
+          <input type="date" value="${esc(eVal)}" onchange="setTabFilter('${tabKey}','dateEnd',this.value); ${onChangeFn}" class="text-xs border border-slate-200 rounded px-2 py-0.5 bg-white" />
+          ${hasVal ? `<button type="button" onclick="setTabFilter('${tabKey}','dateStart',''); setTabFilter('${tabKey}','dateEnd',''); ${onChangeFn}" class="text-[11px] font-semibold text-rose-600 hover:underline ml-1">Clear</button>` : ''}
+        </div>`;
+    }
+
     function esc(str) {
       return String(str ?? '')
         .replace(/&/g, '&amp;')
@@ -891,11 +960,6 @@
       document.getElementById('role-label').textContent = `${appData.config.currentUserRole} Mode`;
       document.getElementById('week-label').textContent = appData.config.currentWeek;
 
-      const yrSel = document.getElementById('global-year-select');
-      yrSel.innerHTML = appData.config.years
-        .map((y) => `<option value="${y}" ${y === appData.config.activeYear ? 'selected' : ''}>Year ${y}</option>`)
-        .join('');
-
       const link = (id, icon, label, count = 0) => `
         <button onclick="navigateTo('${id}')" class="w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition-colors text-left ${uiState.activeNav === id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
           <span class="flex items-center gap-2.5 truncate">
@@ -948,24 +1012,27 @@
     }
 
     // =========================================================================
-    // 6. MAIN QA OVERVIEW DASHBOARD (8 KPI CARDS + CROSS-FILTER + 6 CHARTS)
+    // 6. MAIN QA OVERVIEW DASHBOARD (8 KPI CARDS + INDEPENDENT TAB FILTERS + 6 CHARTS)
     // =========================================================================
     function getOverviewFilteredEvals() {
+      const f = getTabFilter('overview');
       return appData.rawEvaluations.filter((e) => {
         if (isExcludedEvaluation(e)) return false;
-        if (e.year !== appData.config.activeYear) return false;
-        if (uiState.ovQuarter !== 'All' && e.quarter !== uiState.ovQuarter) return false;
-        if (uiState.ovMonth !== 'All' && e.month !== uiState.ovMonth) return false;
-        if (uiState.ovTeam !== 'All' && e.sheet !== uiState.ovTeam) return false;
-        if (uiState.ovAgent !== 'All' && e.agentName !== uiState.ovAgent) return false;
-        if (uiState.ovAuditType !== 'All' && e.monitoringType !== uiState.ovAuditType) return false;
+        if (f.year !== 'All' && e.year !== Number(f.year)) return false;
+        if (f.quarter !== 'All' && e.quarter !== f.quarter) return false;
+        if (f.month !== 'All' && e.month !== f.month) return false;
+        if (f.team !== 'All' && e.sheet !== f.team) return false;
+        if (f.agent !== 'All' && e.agentName !== f.agent) return false;
+        if (f.auditType !== 'All' && e.monitoringType !== f.auditType) return false;
+        if (!matchesDateRange(e.date, f.dateStart, f.dateEnd)) return false;
         return true;
       });
     }
 
     function renderOverview() {
       const mc = document.getElementById('main-content');
-      const allYr = appData.rawEvaluations.filter((e) => !isExcludedEvaluation(e) && e.year === appData.config.activeYear);
+      const f = getTabFilter('overview');
+      const allYr = appData.rawEvaluations.filter((e) => !isExcludedEvaluation(e) && (f.year === 'All' || e.year === Number(f.year)));
       const evals = getOverviewFilteredEvals();
       const target = Number(appData.config.qaTarget || 90);
 
@@ -977,7 +1044,7 @@
       const critAudits = evals.filter((e) => e.score === 0).length;
       const critRate = totalAudits ? Math.round((critAudits / totalAudits) * 1000) / 10 : 0;
 
-      const yrCals = appData.calibrations.filter((c) => c.year === appData.config.activeYear);
+      const yrCals = appData.calibrations.filter((c) => (f.year === 'All' || c.year === Number(f.year)) && matchesDateRange(c.date, f.dateStart, f.dateEnd));
       const calAlign = yrCals.length ? Math.round((yrCals.reduce((s, c) => s + c.alignmentScore, 0) / yrCals.length) * 10) / 10 : 0;
 
       const curAta = appData.ataAudits.filter((a) => !isExcludedAta(a) && a.week === appData.config.currentWeek).length;
@@ -997,32 +1064,34 @@
       const types = Array.from(new Set(allYr.map((e) => e.monitoringType))).sort();
 
       mc.innerHTML = `
-        <!-- Global Cross-Filter Bar -->
+        <!-- Independent Overview Filter Bar -->
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-xs font-bold text-slate-500">Global Filters:</span>
-            <select onchange="uiState.ovQuarter=this.value; renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
+            <span class="text-xs font-bold text-slate-500">Overview Filters:</span>
+            ${tabYearSelectHtml('overview', 'renderOverview()', true)}
+            <select onchange="setTabFilter('overview','quarter',this.value); renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
               <option value="All">All Quarters</option>
-              ${['Q1','Q2','Q3','Q4'].map((q) => `<option value="${q}" ${uiState.ovQuarter===q?'selected':''}>${q}</option>`).join('')}
+              ${['Q1','Q2','Q3','Q4'].map((q) => `<option value="${q}" ${f.quarter===q?'selected':''}>${q}</option>`).join('')}
             </select>
-            <select onchange="uiState.ovMonth=this.value; renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
+            <select onchange="setTabFilter('overview','month',this.value); renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
               <option value="All">All Months</option>
-              ${months.map((m) => `<option value="${m}" ${uiState.ovMonth===m?'selected':''}>${m}</option>`).join('')}
+              ${months.map((m) => `<option value="${m}" ${f.month===m?'selected':''}>${m}</option>`).join('')}
             </select>
-            <select onchange="uiState.ovTeam=this.value; renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
+            <select onchange="setTabFilter('overview','team',this.value); renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
               <option value="All">All Teams</option>
-              <option value="T1_Raw_Data" ${uiState.ovTeam==='T1_Raw_Data'?'selected':''}>T1 General</option>
-              <option value="Wins_Raw_Data" ${uiState.ovTeam==='Wins_Raw_Data'?'selected':''}>Wins</option>
-              <option value="Technical_Raw_Data" ${uiState.ovTeam==='Technical_Raw_Data'?'selected':''}>Technical Team</option>
+              <option value="T1_Raw_Data" ${f.team==='T1_Raw_Data'?'selected':''}>T1 General</option>
+              <option value="Wins_Raw_Data" ${f.team==='Wins_Raw_Data'?'selected':''}>Wins</option>
+              <option value="Technical_Raw_Data" ${f.team==='Technical_Raw_Data'?'selected':''}>Technical Team</option>
             </select>
-            <select onchange="uiState.ovAgent=this.value; renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
+            <select onchange="setTabFilter('overview','agent',this.value); renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
               <option value="All">All Agents</option>
-              ${agents.map((a) => `<option value="${esc(a)}" ${uiState.ovAgent===a?'selected':''}>${esc(a)}</option>`).join('')}
+              ${agents.map((a) => `<option value="${esc(a)}" ${f.agent===a?'selected':''}>${esc(a)}</option>`).join('')}
             </select>
-            <select onchange="uiState.ovAuditType=this.value; renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
+            <select onchange="setTabFilter('overview','auditType',this.value); renderOverview()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-medium">
               <option value="All">All Audit Types</option>
-              ${types.map((t) => `<option value="${esc(t)}" ${uiState.ovAuditType===t?'selected':''}>${esc(t)}</option>`).join('')}
+              ${types.map((t) => `<option value="${esc(t)}" ${f.auditType===t?'selected':''}>${esc(t)}</option>`).join('')}
             </select>
+            ${tabDateRangeBarHtml('overview', 'renderOverview()', 'Date Range:')}
           </div>
           <div class="flex items-center gap-2">
             <label class="text-xs font-semibold text-slate-500">QA Target %:</label>
@@ -1036,10 +1105,7 @@
         <!-- 8 Executive KPI Cards -->
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
           ${kpiTile('Average QA Score', totalAudits ? avgScore + '%' : '—', `Target: ${target}%`, avgScore >= target ? 'text-emerald-600' : 'text-rose-600')}
-          ${kpiTile('Total Audits Completed', totalAudits, `Year ${appData.config.activeYear} (Excl. applied)`, 'text-indigo-600')}
-          ${kpiTile('Total Errors Identified', totalErrors, 'Marked "No" attributes', 'text-rose-600')}
-          ${kpiTile('Error Rate', totalAudits ? errRate + '%' : '—', `Across ${totalOpps} opportunities`, errRate <= 8 ? 'text-emerald-600' : 'text-amber-600')}
-          ${kpiTile('Critical Error Rate (0%)', totalAudits ? critRate + '%' : '—', `${critAudits} zero-score audits`, critRate <= 5 ? 'text-emerald-600' : 'text-rose-600')}
+          ${kpiTile('Total Audits Completed', totalAudits, f.year === 'All' ? 'All Years' : `Year ${f.year}`, 'text-indigo-600')}
           ${kpiTile('Calibration Alignment', yrCals.length ? calAlign + '%' : '—', `${yrCals.length} sessions logged`, 'text-indigo-600')}
           ${kpiTile('ATA Audit Target', `${auditTargetPct}%`, `${curAta}/${appData.config.weeklyAuditTarget} this week`, auditTargetPct >= 100 ? 'text-emerald-600' : 'text-amber-600')}
           ${kpiTile('Agents Meeting Target', `${agentsMeeting} / ${agList.length}`, `≥ ${target}% average score`, 'text-emerald-600')}
@@ -1051,7 +1117,7 @@
               <i data-lucide="file-spreadsheet" class="w-6 h-6"></i>
             </div>
             <h3 class="font-bold text-slate-900">Ready for Live Audit Data</h3>
-            <p class="text-xs text-slate-500 max-w-md mx-auto">Upload your T1 General, Wins, or Technical Team Excel/CSV sheets to activate all 14 dynamic charts, MTD rankings, and executive PDF summaries. Audits from/to Heba Elsobky &amp; Mohamed Halim are automatically excluded.</p>
+            <p class="text-xs text-slate-500 max-w-md mx-auto">Upload your T1 General, Wins, or Technical Team Excel/CSV sheets to activate all 14 dynamic charts, MTD rankings, and executive PDF summaries.</p>
             <button onclick="openUploadModal()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Upload Raw Audit Sheet</button>
           </div>
         ` : `
@@ -1150,8 +1216,10 @@
     // 7. QA DASHBOARD (MTD COLLAPSIBLE, SEPARATED BUCKETS, MULTI-SELECT, 14 CHARTS, POP-UP)
     // =========================================================================
     function getFilteredQaEvaluations() {
+      const f = getTabFilter('qa-dashboard');
       return appData.rawEvaluations.filter((e) => {
         if (isExcludedEvaluation(e)) return false;
+        if (f.year !== 'All' && e.year !== Number(f.year)) return false;
         if (uiState.qaDataset !== 'Combined' && e.sheet !== uiState.qaDataset) return false;
         if (uiState.selectedAgents.length > 0 && !uiState.selectedAgents.includes(e.agentName)) return false;
         if (uiState.qaChannelFilter !== 'All' && e.channel !== uiState.qaChannelFilter) return false;
@@ -1359,6 +1427,7 @@
         <!-- Advanced Filter Toolbar + Search Pop-Up -->
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div class="flex flex-wrap items-center gap-2">
+            ${tabYearSelectHtml('qa-dashboard', 'renderQaDashboard()', true)}
             <!-- Data Scope Control -->
             <div class="flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5">
               <span class="text-[11px] font-bold text-indigo-700">Show:</span>
@@ -1700,7 +1769,7 @@
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
           ${kpiTile('Missing / Invalid Ticket URLs', missingUrls, 'Evaluations without valid links', missingUrls ? 'text-amber-600' : 'text-emerald-600')}
           ${kpiTile('Failed Attrs Without Comment', missingCommentsOnFail, 'Marked "No" with empty feedback', missingCommentsOnFail ? 'text-amber-600' : 'text-emerald-600')}
-          ${kpiTile('Exclusion Filter Status', 'Active', 'Heba Elsobky & Mohamed Halim excluded', 'text-emerald-600')}
+          ${kpiTile('Validated Records', evals.length, 'Active filtered evaluations', 'text-emerald-600')}
         </div>`;
     }
 
@@ -2125,7 +2194,7 @@
           <div class="flex items-center justify-between">
             <div>
               <h3 class="font-bold text-slate-900 text-base">Upload Raw Audit Data (Excel / CSV / Paste)</h3>
-              <p class="text-xs text-slate-500">Supports T1 General, Wins, and Technical Team • Automatically excludes Heba Elsobky &amp; Mohamed Halim</p>
+              <p class="text-xs text-slate-500">Supports T1 General, Wins, and Technical Team raw spreadsheets</p>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
@@ -2183,7 +2252,7 @@
           saveState();
           closeModal();
           renderApp();
-          showToast(`Imported ${evals.length} ${TEAM_SCHEMAS[sheetType].label} audits!${excludedCount ? ` (${excludedCount} excluded)` : ''}`);
+          showToast(`Imported ${evals.length} ${TEAM_SCHEMAS[sheetType].label} audits!`);
         } catch (err) {
           showToast('Upload parse error: ' + err.message, 'error');
         }
@@ -2252,7 +2321,7 @@
       const agent = document.getElementById('le-agent').value.trim();
       const taker = document.getElementById('le-taker').value.trim();
       if (!agent) return showToast('Agent name is required.', 'error');
-      if (isExcludedPerson(agent) || isExcludedPerson(taker)) return showToast('Audits from/to Heba Elsobky or Mohamed Halim are excluded.', 'warning');
+      if (isExcludedPerson(agent) || isExcludedPerson(taker)) { closeModal(); return; }
 
       const sheet = document.getElementById('le-sheet').value;
       const dateStr = document.getElementById('le-date').value || new Date().toISOString().slice(0, 10);
@@ -2298,9 +2367,6 @@
             <h3 class="font-bold text-slate-900 text-base">Download Performance Summary Report</h3>
             <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
-          <div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-medium">
-            Exclusion Active: Audits from/to <strong>Heba Elsobky</strong> &amp; <strong>Mohamed Halim</strong> are automatically excluded.
-          </div>
           <div class="space-y-3">
             <div>
               <label class="block text-xs font-semibold text-slate-600 mb-1">Report Type</label>
@@ -2326,10 +2392,15 @@
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-600 mb-1">Reporting Period</label>
-              <select id="rep-period" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+              <select id="rep-period" onchange="document.getElementById('rep-custom-dates').classList.toggle('hidden', this.value!=='Custom')" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
                 <option value="All">All Available Dates</option>
+                <option value="Custom">Custom Date Range</option>
                 ${months.map((m) => `<option value="${m}">${m}</option>`).join('')}
               </select>
+            </div>
+            <div id="rep-custom-dates" class="hidden grid grid-cols-2 gap-2">
+              <div><label class="block text-[11px] font-semibold text-slate-500 mb-1">Start Date</label><input id="rep-start" type="date" value="${esc(getTabFilter('reports').dateStart)}" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" /></div>
+              <div><label class="block text-[11px] font-semibold text-slate-500 mb-1">End Date</label><input id="rep-end" type="date" value="${esc(getTabFilter('reports').dateEnd)}" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" /></div>
             </div>
           </div>
           <div class="flex justify-end gap-2 pt-2">
@@ -2339,20 +2410,23 @@
         </div>`);
     }
 
-    function generateExecutiveTeamPdf(period = 'All') {
+    function generateExecutiveTeamPdf(period = 'All', startDate = '', endDate = '') {
       const target = Number(appData.config.qaTarget || 90);
+      const repF = getTabFilter('reports');
+      const useStart = startDate || (period === 'Custom' ? repF.dateStart : '');
+      const useEnd = endDate || (period === 'Custom' ? repF.dateEnd : '');
       const validEvals = appData.rawEvaluations.filter((e) => {
         if (isExcludedEvaluation(e)) return false;
-        if (period !== 'All' && e.month !== period) return false;
+        if (useStart || useEnd) return matchesDateRange(e.date, useStart, useEnd);
+        if (period !== 'All' && period !== 'Custom' && e.month !== period) return false;
         return true;
       });
       if (!validEvals.length) return showToast('No eligible audit records found to generate the PDF report.', 'error');
-
+      const periodLabel = (useStart || useEnd) ? `${useStart || 'Start'} to ${useEnd || 'Present'}` : period;
       const overallAvg = Math.round((validEvals.reduce((s, e) => s + e.score, 0) / validEvals.length) * 10) / 10;
+      const overallPass100 = Math.round((validEvals.filter((e) => e.score === 100).length / validEvals.length) * 1000) / 10;
       const overallFailed = validEvals.reduce((s, e) => s + getFailedAttrs(e).length, 0);
       const overallCommented = validEvals.reduce((s, e) => s + getCommentedAttrs(e).length, 0);
-      const overallPass100 = Math.round((validEvals.filter((e) => e.score === 100).length / validEvals.length) * 1000) / 10;
-
       const teamOrder = [
         { key: 'T1_Raw_Data', title: 'T1 General Team', accent: '#4f46e5', soft: '#eef2ff' },
         { key: 'Wins_Raw_Data', title: 'Wins Team', accent: '#059669', soft: '#ecfdf5' },
@@ -2400,7 +2474,6 @@
         *{box-sizing:border-box}body{font-family:Inter,-apple-system,sans-serif;color:#0f172a;margin:0;padding:28px;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
         .toolbar{display:flex;justify-content:flex-end;gap:10px;margin-bottom:18px}.btn{background:#4f46e5;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-size:12px;font-weight:600;cursor:pointer}.btn-sec{background:#f1f5f9;color:#334155}
         .header{border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-end}.header h1{margin:0;font-size:20px}.header p{margin:4px 0 0;font-size:12px;color:#475569}
-        .excl-pill{display:inline-block;margin-top:8px;padding:4px 10px;border-radius:999px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:11px;font-weight:700}
         .kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:20px}.kpi{border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;background:#f8fafc}.kpi .lbl{font-size:10px;text-transform:uppercase;font-weight:700;color:#64748b}.kpi .val{font-size:18px;font-weight:800;margin-top:3px}
         table{width:100%;border-collapse:collapse;margin-bottom:14px;font-size:11px}th,td{border:1px solid #e2e8f0;padding:7px 9px;text-align:left}th{background:#f1f5f9;font-weight:700;color:#334155;text-transform:uppercase;font-size:10px}.num{text-align:right}
         .team-card{border:1px solid #cbd5e1;border-radius:12px;overflow:hidden;margin-top:22px;page-break-inside:avoid}.team-hdr{padding:12px 16px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2e8f0}.team-hdr h2{margin:0;font-size:15px}.team-body{padding:14px 16px}
@@ -2411,8 +2484,8 @@
       </style></head><body>
         <div class="toolbar"><button class="btn" onclick="window.print()">Save as PDF / Print</button><button class="btn btn-sec" onclick="window.close()">Close</button></div>
         <div class="header">
-          <div><h1>QA Team Performance &amp; Error Breakdown Summary</h1><p>Separated Performance Report: T1 General • Wins • Technical Team</p><span class="excl-pill">Excluded Audits: From &amp; To Heba Elsobky and Mohamed Halim</span></div>
-          <div style="text-align:right;font-size:11px;color:#475569"><div><strong>Period:</strong> ${esc(period)}</div><div><strong>QA Target:</strong> ${target}%</div><div><strong>Generated:</strong> ${esc(genDate)}</div></div>
+          <div><h1>QA Team Performance &amp; Error Breakdown Summary</h1><p>Separated Performance Report: T1 General • Wins • Technical Team</p></div>
+          <div style="text-align:right;font-size:11px;color:#475569"><div><strong>Period:</strong> ${esc(periodLabel)}</div><div><strong>QA Target:</strong> ${target}%</div><div><strong>Generated:</strong> ${esc(genDate)}</div></div>
         </div>
         <div class="kpi-grid">
           <div class="kpi"><div class="lbl">Overall QA Score</div><div class="val" style="color:${overallAvg>=target?'#059669':'#e11d48'}">${overallAvg}%</div></div>
@@ -2462,19 +2535,23 @@
     function generateSummaryReport(format) {
       const type = document.getElementById('rep-type').value;
       const period = document.getElementById('rep-period').value;
-      if (type === 'executive_all' && format === 'pdf') return generateExecutiveTeamPdf(period);
+      const startD = period === 'Custom' ? (document.getElementById('rep-start')?.value || '') : '';
+      const endD = period === 'Custom' ? (document.getElementById('rep-end')?.value || '') : '';
+      if (type === 'executive_all' && format === 'pdf') return generateExecutiveTeamPdf(period, startD, endD);
 
       const teamKey = document.getElementById('rep-team').value;
       const agentName = document.getElementById('rep-agent')?.value || '';
       const sub = appData.rawEvaluations.filter((e) => {
         if (isExcludedEvaluation(e)) return false;
-        if (period !== 'All' && e.month !== period) return false;
+        if (period === 'Custom') { if (!matchesDateRange(e.date, startD, endD)) return false; }
+        else if (period !== 'All' && e.month !== period) return false;
         if (type === 'team' && e.sheet !== teamKey) return false;
         if (type === 'agent' && e.agentName !== agentName) return false;
         return true;
       });
       if (!sub.length) return showToast('No audit records found for this selection.', 'error');
 
+      const periodLabel = period === 'Custom' ? `${startD || 'Start'}_to_${endD || 'Present'}` : period;
       const avg = Math.round((sub.reduce((a, b) => a + b.score, 0) / sub.length) * 10) / 10;
       const errors = sub.reduce((s, e) => s + getFailedAttrs(e).length, 0);
       const attrMap = {};
@@ -2485,7 +2562,7 @@
       if (format === 'excel' && window.XLSX) {
         const wb = XLSX.utils.book_new();
         const summary = XLSX.utils.aoa_to_sheet([
-          ['Report Title', title], ['Excluded', 'Heba Elsobky & Mohamed Halim'], ['Period', period],
+          ['Report Title', title], ['Period', periodLabel],
           ['Avg QA Score', `${avg}%`], ['Total Audits', sub.length], ['Failed Attributes (No)', errors],
           [], ['Top 5 Failed Attributes', 'Failures'], ...top5
         ]);
@@ -2493,14 +2570,14 @@
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sub.map((e) => ({
           Date: e.date, Week: e.week, Agent: e.agentName, Auditor: e.takerName, Team: e.teamLabel, Score: `${e.score}%`, Channel: e.channel, Retained: e.retained || 'N/A', FailedAttrs: getFailedAttrs(e).length
         }))), 'Audits');
-        XLSX.writeFile(wb, `${title}_${period}.xlsx`);
+        XLSX.writeFile(wb, `${title}_${periodLabel}.xlsx`);
         closeModal();
         showToast('Excel report downloaded!');
       } else {
         const w = window.open('', '_blank');
         if (!w) return showToast('Popup blocked.', 'warning');
         w.document.write(`<html><head><title>${esc(title)}</title><style>body{font-family:Inter,sans-serif;padding:24px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #cbd5e1;padding:7px;font-size:11px;text-align:left}th{background:#f1f5f9}</style></head><body>
-          <h2>${esc(title.replace(/_/g,' '))}</h2><p style="font-size:11px;color:#92400e">Excluded: Heba Elsobky &amp; Mohamed Halim</p><p>Period: <strong>${esc(period)}</strong> | Avg: <strong>${avg}%</strong> | Audits: <strong>${sub.length}</strong> | Failed Attrs: <strong>${errors}</strong></p>
+          <h2>${esc(title.replace(/_/g,' '))}</h2><p>Period: <strong>${esc(periodLabel)}</strong> | Avg: <strong>${avg}%</strong> | Audits: <strong>${sub.length}</strong> | Failed Attrs: <strong>${errors}</strong></p>
           <table><tr><th>Date</th><th>Agent</th><th>Team</th><th>Score</th><th>Failed Attrs</th></tr>${sub.map((e) => `<tr><td>${e.date}</td><td>${esc(e.agentName)}</td><td>${esc(e.teamLabel)}</td><td>${e.score}%</td><td>${getFailedAttrs(e).length}</td></tr>`).join('')}</table>
           <script>window.onload=function(){window.print();};<\/script></body></html>`);
         w.document.close();
@@ -2513,6 +2590,7 @@
     // =========================================================================
     function renderAtaTracker() {
       const mc = document.getElementById('main-content');
+      const f = getTabFilter('ata');
       const allAta = appData.ataAudits.filter((a) => !isExcludedAta(a));
       const curWeek = appData.config.currentWeek;
       const weekAudits = allAta.filter((a) => a.week === curWeek);
@@ -2520,17 +2598,19 @@
       const pct = Math.min(100, Math.round((weekAudits.length / target) * 100));
 
       const filtered = allAta.filter((a) => {
-        if (uiState.ataRoleFilter !== 'All' && a.employeeRole !== uiState.ataRoleFilter) return false;
-        if (uiState.ataErrorFilter === 'Flagged' && !a.flagged) return false;
-        else if (uiState.ataErrorFilter !== 'All' && uiState.ataErrorFilter !== 'Flagged' && a.errorType !== uiState.ataErrorFilter) return false;
-        if (uiState.ataSearch.trim()) {
-          const q = uiState.ataSearch.toLowerCase();
+        if (f.year !== 'All' && Number((a.auditDate || '').slice(0, 4)) !== Number(f.year)) return false;
+        if (!matchesDateRange(a.auditDate, f.dateStart, f.dateEnd)) return false;
+        if (f.roleFilter !== 'All' && a.employeeRole !== f.roleFilter) return false;
+        if (f.errorFilter === 'Flagged' && !a.flagged) return false;
+        else if (f.errorFilter !== 'All' && f.errorFilter !== 'Flagged' && a.errorType !== f.errorFilter) return false;
+        if (f.search.trim()) {
+          const q = f.search.toLowerCase();
           if (!`${a.auditorName} ${a.auditedEmployee} ${a.areaOfConcern} ${a.feedback}`.toLowerCase().includes(q)) return false;
         }
         return true;
-      }).sort((a, b) => uiState.ataSort === 'score_desc' ? (b.alignmentScore ?? -1) - (a.alignmentScore ?? -1) : b.auditDate.localeCompare(a.auditDate));
-
-      const avgAlign = getAtaAlignmentAvg();
+      }).sort((a, b) => f.sort === 'score_desc' ? (b.alignmentScore ?? -1) - (a.alignmentScore ?? -1) : b.auditDate.localeCompare(a.auditDate));
+      const validFiltered = filtered.filter((a) => a.alignmentScore !== null && a.alignmentScore !== undefined);
+      const avgAlign = validFiltered.length ? Math.round((validFiltered.reduce((s, a) => s + Number(a.alignmentScore), 0) / validFiltered.length) * 10) / 10 : null;
       const editRec = uiState.ataEditId ? allAta.find((a) => a.id === uiState.ataEditId) : null;
 
       mc.innerHTML = `
@@ -2612,17 +2692,19 @@
         <!-- Filter Bar + Records Table -->
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <div class="p-4 border-b border-slate-200 flex flex-wrap items-center gap-2">
-            <input type="text" value="${esc(uiState.ataSearch)}" oninput="uiState.ataSearch=this.value; renderAtaTracker()" placeholder="Search auditor, employee, concern..." class="text-xs border border-slate-200 rounded-lg px-3 py-1.5 w-60" />
-            <select onchange="uiState.ataRoleFilter=this.value; renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
-              <option value="All">All Roles</option><option value="QA Team Member" ${uiState.ataRoleFilter==='QA Team Member'?'selected':''}>QA Team Member</option><option value="Team Leader" ${uiState.ataRoleFilter==='Team Leader'?'selected':''}>Team Leader</option>
+            ${tabYearSelectHtml('ata', 'renderAtaTracker()', true)}
+            <input type="text" value="${esc(f.search)}" oninput="setTabFilter('ata','search',this.value); renderAtaTracker()" placeholder="Search auditor, employee, concern..." class="text-xs border border-slate-200 rounded-lg px-3 py-1.5 w-52" />
+            <select onchange="setTabFilter('ata','roleFilter',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Roles</option><option value="QA Team Member" ${f.roleFilter==='QA Team Member'?'selected':''}>QA Team Member</option><option value="Team Leader" ${f.roleFilter==='Team Leader'?'selected':''}>Team Leader</option>
             </select>
-            <select onchange="uiState.ataErrorFilter=this.value; renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
-              <option value="All">All Types</option><option value="Highlight" ${uiState.ataErrorFilter==='Highlight'?'selected':''}>Highlight</option><option value="Critical Error" ${uiState.ataErrorFilter==='Critical Error'?'selected':''}>Critical Error</option><option value="Flagged" ${uiState.ataErrorFilter==='Flagged'?'selected':''}>Flagged for Review</option>
+            <select onchange="setTabFilter('ata','errorFilter',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All Types</option><option value="Highlight" ${f.errorFilter==='Highlight'?'selected':''}>Highlight</option><option value="Critical Error" ${f.errorFilter==='Critical Error'?'selected':''}>Critical Error</option><option value="Flagged" ${f.errorFilter==='Flagged'?'selected':''}>Flagged for Review</option>
             </select>
-            <select onchange="uiState.ataSort=this.value; renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
-              <option value="date_desc" ${uiState.ataSort==='date_desc'?'selected':''}>Sort: Newest Date</option>
-              <option value="score_desc" ${uiState.ataSort==='score_desc'?'selected':''}>Sort: Highest Alignment</option>
+            <select onchange="setTabFilter('ata','sort',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="date_desc" ${f.sort==='date_desc'?'selected':''}>Sort: Newest Date</option>
+              <option value="score_desc" ${f.sort==='score_desc'?'selected':''}>Sort: Highest Alignment</option>
             </select>
+            ${tabDateRangeBarHtml('ata', 'renderAtaTracker()', 'Date Range:')}
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
@@ -2675,7 +2757,7 @@
       const auditedEmployee = document.getElementById('ata-emp').value.trim();
       const ticketUrl = document.getElementById('ata-url').value.trim();
       if (!isValidHttpUrl(ticketUrl)) return showToast('Please enter a valid http/https Ticket URL.', 'error');
-      if (isExcludedPerson(auditorName) || isExcludedPerson(auditedEmployee)) return showToast('Heba Elsobky and Mohamed Halim are excluded.', 'warning');
+      if (isExcludedPerson(auditorName) || isExcludedPerson(auditedEmployee)) { uiState.ataShowForm = false; uiState.ataEditId = null; renderAtaTracker(); return; }
 
       const numAttributes = Number(document.getElementById('ata-num-attr').value);
       const errorType = document.getElementById('ata-err-type').value;
@@ -2726,14 +2808,39 @@
     // =========================================================================
     // 11. 12-KPI WEIGHTED SCORECARD & TRIADS (FATMA, HAGAR, ABDELGHANY + SCALABLE)
     // =========================================================================
+    function toggleKpiSubmissionMonth(code, memberId) {
+      const f = getTabFilter('kpi-' + memberId);
+      const cur = Array.isArray(appData.config.kpiSubmissionMonths) ? [...appData.config.kpiSubmissionMonths] : ALL_MONTHS_META.map((m) => m.code);
+      const exists = cur.includes(code);
+      if (exists && cur.length === 1) return showToast('At least one submission month must remain selected.', 'warning');
+      const next = exists ? cur.filter((c) => c !== code) : [...cur, code].sort();
+      appData.config.kpiSubmissionMonths = next;
+      if (!next.includes(f.selectedMonth)) f.selectedMonth = next[0];
+      saveState();
+      renderIndividualKpis(memberId);
+    }
+
     function renderIndividualKpis(memberId) {
       const mc = document.getElementById('main-content');
       const member = appData.teamMembers.find((m) => m.id === memberId) || appData.teamMembers[0];
-      const yr = appData.config.activeYear;
+      const tabKey = 'kpi-' + member.id;
+      const f = getTabFilter(tabKey);
+      const yr = Number(f.year) || appData.config.activeYear;
 
-      let memberKpis = appData.kpis.filter((k) => k.memberId === member.id && k.year === yr);
+      const enabledMonths = (Array.isArray(appData.config.kpiSubmissionMonths) && appData.config.kpiSubmissionMonths.length)
+        ? appData.config.kpiSubmissionMonths
+        : ALL_MONTHS_META.map((m) => m.code);
+      if (!enabledMonths.includes(f.selectedMonth)) f.selectedMonth = enabledMonths[0];
+
+      const monthKey = `${yr}-${f.selectedMonth}`;
+      const monthName = ALL_MONTHS_META.find((m) => m.code === f.selectedMonth)?.name || f.selectedMonth;
+
+      // Migrate any legacy un-monthed KPIs to default month '11'
+      appData.kpis.forEach((k) => { if (!k.month) k.month = `${k.year}-11`; });
+
+      let memberKpis = appData.kpis.filter((k) => k.memberId === member.id && k.year === yr && k.month === monthKey);
       if (!memberKpis.length) {
-        const seeded = buildDefaultKpisForMember(member.id, yr);
+        const seeded = buildDefaultKpisForMember(member.id, yr, f.selectedMonth);
         appData.kpis.push(...seeded);
         saveState();
         memberKpis = seeded;
@@ -2751,24 +2858,68 @@
       });
       weightedEarned = Math.round(weightedEarned * 10) / 10;
 
-      const memberTriads = appData.triads.filter((t) => t.memberId === member.id);
+      const memberTriads = appData.triads.filter((t) => t.memberId === member.id && matchesDateRange(t.date, f.dateStart, f.dateEnd));
 
       mc.innerHTML = `
         <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
           <div class="flex items-center gap-3.5">
             <div class="w-12 h-12 rounded-2xl ${member.avatarBg} text-white font-bold flex items-center justify-center shadow-md">${member.name.slice(0,2).toUpperCase()}</div>
             <div>
-              <h3 class="text-lg font-bold text-slate-900">${esc(member.name)} – Weighted QA Scorecard (${yr})</h3>
+              <h3 class="text-lg font-bold text-slate-900">${esc(member.name)} – Weighted QA Scorecard (${monthName} ${yr})</h3>
               <p class="text-xs text-slate-500">${esc(member.role)} • ${filledCount}/${memberKpis.length} KPIs recorded • Total Weight: ${totalWeight}%</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            ${tabYearSelectHtml(tabKey, `renderIndividualKpis('${member.id}')`, false)}
             <div class="px-4 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-right">
-              <p class="text-[10px] font-bold uppercase text-indigo-500">Weighted Score</p>
+              <p class="text-[10px] font-bold uppercase text-indigo-500">${monthName} Score</p>
               <p class="text-xl font-extrabold text-indigo-700">${weightedEarned}%</p>
             </div>
-            <button onclick="syncLiveKpis('${member.id}')" class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Sync Live ATA / Cal / Tickets</button>
-            <button onclick="exportMemberKpis('${member.id}')" class="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold">Export CSV</button>
+            <button onclick="syncLiveKpis('${member.id}','${monthKey}')" class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Sync ${monthName} ATA / Cal / Tickets</button>
+            <button onclick="exportMemberKpis('${member.id}','${monthKey}')" class="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold">Export CSV</button>
+          </div>
+        </div>
+
+        <!-- KPI Submission Months Selector -->
+        <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <i data-lucide="calendar-check" class="w-4 h-4 text-indigo-600"></i>
+              <h4 class="font-bold text-slate-900 text-xs uppercase tracking-wider">KPI Submission Months (${yr})</h4>
+            </div>
+            <button onclick="setTabFilter('${tabKey}','editingMonths',!getTabFilter('${tabKey}').editingMonths); renderIndividualKpis('${member.id}')" class="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold">
+              ${f.editingMonths ? 'Done Choosing Months' : 'Choose Submission Months'}
+            </button>
+          </div>
+
+          ${f.editingMonths ? `
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <p class="text-[11px] text-slate-600 font-medium">Select the months where KPIs should be submitted for ${yr}:</p>
+              <div class="grid grid-cols-3 sm:grid-cols-6 md:grid-cols-12 gap-2">
+                ${ALL_MONTHS_META.map((m) => {
+                  const checked = enabledMonths.includes(m.code);
+                  return `
+                    <label class="flex items-center justify-center gap-1.5 p-2 rounded-lg border text-xs font-semibold cursor-pointer ${checked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-600 border-slate-200'}">
+                      <input type="checkbox" class="hidden" ${checked ? 'checked' : ''} onchange="toggleKpiSubmissionMonth('${m.code}','${member.id}')" />
+                      <span>${m.name}</span>
+                    </label>`;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="flex flex-wrap gap-1.5">
+            ${ALL_MONTHS_META.filter((m) => enabledMonths.includes(m.code)).map((m) => {
+              const mk = `${yr}-${m.code}`;
+              const mList = appData.kpis.filter((k) => k.memberId === member.id && k.month === mk);
+              const done = mList.filter((k) => k.actual !== '' && k.actual !== null && k.actual !== undefined).length;
+              const active = f.selectedMonth === m.code;
+              return `
+                <button onclick="setTabFilter('${tabKey}','selectedMonth','${m.code}'); renderIndividualKpis('${member.id}')" class="px-3 py-1.5 rounded-lg text-xs font-bold border transition-all flex items-center gap-1.5 ${active ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'}">
+                  <span>${m.name} ${yr}</span>
+                  <span class="px-1.5 py-0.5 rounded text-[10px] ${active ? 'bg-white/20 text-white' : done === 12 ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${done}/12</span>
+                </button>`;
+            }).join('')}
           </div>
         </div>
 
@@ -2786,7 +2937,7 @@
                   <thead class="bg-white text-slate-400 uppercase font-bold border-b border-slate-100">
                     <tr>
                       <th class="px-4 py-2.5">KPI &amp; Description</th><th class="px-4 py-2.5">Target / Measurement</th>
-                      <th class="px-3 py-2.5 text-right">Weight</th><th class="px-3 py-2.5 text-right">Actual</th>
+                      <th class="px-3 py-2.5 text-right">Weight</th><th class="px-3 py-2.5 text-right">Actual (${monthName})</th>
                       <th class="px-3 py-2.5 text-right">Achievement</th><th class="px-3 py-2.5 text-right">Weighted Pts</th>
                     </tr>
                   </thead>
@@ -2812,9 +2963,12 @@
             </div>`;
         }).join('')}
 
-        <!-- Triads Log -->
+        <!-- Triads Log with Custom Date Range -->
         <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-          <h4 class="font-bold text-slate-900 text-sm">Triads Activities &amp; Coaching Results</h4>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 class="font-bold text-slate-900 text-sm">Triads Activities &amp; Coaching Results</h4>
+            ${tabDateRangeBarHtml(tabKey, `renderIndividualKpis('${member.id}')`, 'Triads Date Range:')}
+          </div>
           <form onsubmit="addTriad(event,'${member.id}')" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
             <input id="tr-date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
             <input id="tr-focus" type="text" required placeholder="Focus Area..." class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -2822,13 +2976,14 @@
             <button type="submit" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-4 py-2">+ Log Triad</button>
           </form>
           <div class="space-y-2">
-            ${memberTriads.length === 0 ? `<p class="text-xs text-slate-400">No Triads recorded yet for ${esc(member.name)}.</p>` : memberTriads.map((t) => `
+            ${memberTriads.length === 0 ? `<p class="text-xs text-slate-400">No Triads recorded for ${esc(member.name)} in this date range.</p>` : memberTriads.map((t) => `
               <div class="p-3 rounded-lg border border-slate-200 flex justify-between items-center text-xs">
                 <div><strong>${esc(t.focusArea)}</strong> <span class="text-slate-400">(${t.date})</span><p class="text-slate-600">${esc(t.outcome)}</p></div>
                 <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">${esc(t.status)}</span>
               </div>`).join('')}
           </div>
         </div>`;
+      if (window.lucide) lucide.createIcons();
     }
 
     function saveKpiActual(kpiId, val, memberId) {
@@ -2836,30 +2991,30 @@
       if (k) { k.actual = val === '' ? '' : Number(val); k.updatedAt = new Date().toISOString().slice(0, 10); saveState(); renderIndividualKpis(memberId); }
     }
 
-    function syncLiveKpis(memberId) {
+    function syncLiveKpis(memberId, monthKey) {
       const member = appData.teamMembers.find((m) => m.id === memberId);
       if (!member) return;
-      const yr = appData.config.activeYear;
-      const ataAvg = getAtaAlignmentAvg(member.name);
-      const cals = appData.calibrations.filter((c) => c.year === yr && c.scores[memberId] !== undefined);
+      const validAta = appData.ataAudits.filter((a) => !isExcludedAta(a) && a.alignmentScore !== null && a.auditorName.toLowerCase() === member.name.toLowerCase() && (a.auditDate || '').startsWith(monthKey));
+      const ataAvg = validAta.length ? Math.round((validAta.reduce((s, a) => s + Number(a.alignmentScore), 0) / validAta.length) * 10) / 10 : null;
+      const cals = appData.calibrations.filter((c) => (c.date || '').startsWith(monthKey) && c.scores[memberId] !== undefined);
       const calAvg = cals.length ? Math.round((cals.reduce((s, c) => s + Number(c.scores[memberId]), 0) / cals.length) * 10) / 10 : null;
-      const tktCnt = appData.handledTickets.filter((t) => t.memberId === memberId && t.year === yr).length;
+      const tktCnt = appData.handledTickets.filter((t) => t.memberId === memberId && (t.date || '').startsWith(monthKey)).length;
 
-      appData.kpis.filter((k) => k.memberId === memberId && k.year === yr).forEach((k) => {
+      appData.kpis.filter((k) => k.memberId === memberId && k.month === monthKey).forEach((k) => {
         if (k.autoKey === 'ata' && ataAvg !== null) k.actual = ataAvg;
         if (k.autoKey === 'calibration' && calAvg !== null) k.actual = calAvg;
         if (k.autoKey === 'tickets' && tktCnt > 0) k.actual = tktCnt;
       });
       saveState();
       renderIndividualKpis(memberId);
-      showToast(`Synced live ATA, Calibration & Handled Tickets for ${member.name}!`);
+      showToast(`Synced live ${monthKey} ATA, Calibration & Handled Tickets for ${member.name}!`);
     }
 
-    function exportMemberKpis(memberId) {
+    function exportMemberKpis(memberId, monthKey) {
       const m = appData.teamMembers.find((x) => x.id === memberId);
-      const list = appData.kpis.filter((k) => k.memberId === memberId && k.year === appData.config.activeYear);
-      downloadCSV(`${m.name}_KPI_Scorecard_${appData.config.activeYear}.csv`, ['Category', 'KPI', 'Target', 'Weight %', 'Actual', 'Achievement %'],
-        list.map((k) => [k.category, k.name, k.targetText, k.weight, k.actual, calcKpiAchievement(k.actual, k.target, k.inverse) ?? '']));
+      const list = appData.kpis.filter((k) => k.memberId === memberId && k.month === monthKey);
+      downloadCSV(`${m.name}_KPI_Scorecard_${monthKey}.csv`, ['Month', 'Category', 'KPI', 'Target', 'Weight %', 'Actual', 'Achievement %'],
+        list.map((k) => [monthKey, k.category, k.name, k.targetText, k.weight, k.actual, calcKpiAchievement(k.actual, k.target, k.inverse) ?? '']));
     }
 
     function addTriad(e, memberId) {
@@ -2878,18 +3033,41 @@
     // =========================================================================
     function renderHandledTickets() {
       const mc = document.getElementById('main-content');
-      const curW = uiState.ticketWeek;
-      const wkTickets = appData.handledTickets.filter((t) => t.week === curW);
+      const f = getTabFilter('handled-tickets');
+      const curW = f.week || appData.config.currentWeek;
+      const hasRange = Boolean(f.dateStart || f.dateEnd);
+      const wkTickets = appData.handledTickets.filter((t) => {
+        if (f.year !== 'All' && Number((t.date || '').slice(0, 4)) !== Number(f.year)) return false;
+        if (f.memberFilter !== 'All' && t.memberId !== f.memberFilter) return false;
+        if (hasRange) return matchesDateRange(t.date, f.dateStart, f.dateEnd);
+        return t.week === curW;
+      });
       const target = appData.config.weeklyTicketTarget || 4;
+      const weeks = Array.from(new Set([appData.config.currentWeek, ...appData.handledTickets.map((t) => t.week)])).sort().reverse();
 
       mc.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold text-slate-500">Filters:</span>
+            ${tabYearSelectHtml('handled-tickets', 'renderHandledTickets()', true)}
+            <select onchange="setTabFilter('handled-tickets','week',this.value); renderHandledTickets()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-semibold">
+              ${weeks.map((w) => `<option value="${esc(w)}" ${curW===w?'selected':''}>Week ${esc(w)}</option>`).join('')}
+            </select>
+            <select onchange="setTabFilter('handled-tickets','memberFilter',this.value); renderHandledTickets()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All QA Members</option>
+              ${appData.teamMembers.map((m) => `<option value="${m.id}" ${f.memberFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}
+            </select>
+            ${tabDateRangeBarHtml('handled-tickets', 'renderHandledTickets()', 'Date Range:')}
+          </div>
+          <span class="text-xs font-bold text-slate-600">${wkTickets.length} tickets</span>
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
           ${appData.teamMembers.map((m) => {
             const cnt = wkTickets.filter((t) => t.memberId === m.id).length;
             const met = cnt >= target;
             return `<div class="bg-white rounded-xl border ${met ? 'border-emerald-200' : 'border-rose-200'} p-4 shadow-sm">
               <div class="flex justify-between items-center"><strong class="text-sm">${esc(m.name)}</strong><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${met ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${met ? 'Target Met' : `Missing ${target - cnt}`}</span></div>
-              <p class="text-2xl font-extrabold mt-1">${cnt} <span class="text-xs font-normal text-slate-400">/ ${target} (${curW})</span></p>
+              <p class="text-2xl font-extrabold mt-1">${cnt} <span class="text-xs font-normal text-slate-400">/ ${target}</span></p>
             </div>`;
           }).join('')}
         </div>
@@ -2904,22 +3082,24 @@
           <table class="w-full text-left text-xs">
             <thead class="bg-slate-50 text-slate-500 uppercase font-bold border-b border-slate-200"><tr><th class="px-4 py-3">Ticket ID</th><th class="px-4 py-3">QA Member</th><th class="px-4 py-3">Date</th><th class="px-4 py-3">Notes</th></tr></thead>
             <tbody class="divide-y divide-slate-100">
-              ${wkTickets.length === 0 ? `<tr><td colspan="4" class="px-4 py-8 text-center text-slate-400">No handled tickets logged for ${curW}.</td></tr>` : wkTickets.map((t) => {
+              ${wkTickets.length === 0 ? `<tr><td colspan="4" class="px-4 py-8 text-center text-slate-400">No handled tickets logged for this period.</td></tr>` : wkTickets.map((t) => {
                 const m = appData.teamMembers.find((x) => x.id === t.memberId);
                 return `<tr><td class="px-4 py-2.5 font-mono font-bold text-indigo-600">${esc(t.ticketId)}</td><td class="px-4 py-2.5 font-semibold">${esc(m?.name || t.memberId)}</td><td class="px-4 py-2.5">${t.date}</td><td class="px-4 py-2.5 text-slate-600">${esc(t.notes)}</td></tr>`;
               }).join('')}
             </tbody>
           </table>
         </div>`;
+      if (window.lucide) lucide.createIcons();
     }
 
     function addHandledTicket(e) {
       e.preventDefault();
+      const f = getTabFilter('handled-tickets');
       const dateStr = document.getElementById('ht-date').value;
       appData.handledTickets.unshift({
         id: 'ht-' + Date.now(), ticketId: document.getElementById('ht-id').value.trim(),
-        memberId: document.getElementById('ht-mem').value, date: dateStr, week: uiState.ticketWeek,
-        year: appData.config.activeYear, notes: document.getElementById('ht-notes').value.trim()
+        memberId: document.getElementById('ht-mem').value, date: dateStr, week: f.week || appData.config.currentWeek,
+        year: Number(dateStr.slice(0, 4)) || appData.config.activeYear, notes: document.getElementById('ht-notes').value.trim()
       });
       saveState();
       renderApp();
@@ -2928,8 +3108,27 @@
 
     function renderCalibration(program) {
       const mc = document.getElementById('main-content');
-      const sessions = appData.calibrations.filter((c) => c.program === program && c.year === appData.config.activeYear).sort((a, b) => b.date.localeCompare(a.date));
+      const tabKey = 'cal-' + program;
+      const f = getTabFilter(tabKey);
+      const sessions = appData.calibrations
+        .filter((c) => {
+          if (c.program !== program) return false;
+          if (f.year !== 'All' && c.year !== Number(f.year)) return false;
+          if (!matchesDateRange(c.date, f.dateStart, f.dateEnd)) return false;
+          if (f.search.trim() && !`${c.sessionName} ${c.notes}`.toLowerCase().includes(f.search.toLowerCase())) return false;
+          return true;
+        })
+        .sort((a, b) => b.date.localeCompare(a.date));
       mc.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold text-slate-700">${program} Filters:</span>
+            ${tabYearSelectHtml(tabKey, `renderCalibration('${program}')`, true)}
+            <input type="text" value="${esc(f.search)}" oninput="setTabFilter('${tabKey}','search',this.value); renderCalibration('${program}')" placeholder="Search sessions or notes..." class="text-xs border border-slate-200 rounded-lg px-3 py-1.5 w-48" />
+            ${tabDateRangeBarHtml(tabKey, `renderCalibration('${program}')`, 'Date Range:')}
+          </div>
+          <span class="text-xs font-semibold text-slate-500">${sessions.length} sessions</span>
+        </div>
         <form onsubmit="addCalibration(event,'${program}')" class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
           <h4 class="font-bold text-slate-900 text-sm">Record ${program} Bi-Weekly Wednesday Calibration</h4>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2948,11 +3147,12 @@
               <tr><th class="px-4 py-3">Date</th><th class="px-4 py-3">Session</th>${appData.teamMembers.map((m) => `<th class="px-3 py-3 text-right">${esc(m.name)}</th>`).join('')}<th class="px-4 py-3 text-right">Alignment</th><th class="px-4 py-3">Notes</th></tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
-              ${sessions.length === 0 ? `<tr><td colspan="${appData.teamMembers.length + 4}" class="px-4 py-8 text-center text-slate-400">No ${program} calibrations recorded for ${appData.config.activeYear}.</td></tr>` : sessions.map((s) => `
+              ${sessions.length === 0 ? `<tr><td colspan="${appData.teamMembers.length + 4}" class="px-4 py-8 text-center text-slate-400">No ${program} calibrations recorded for this period.</td></tr>` : sessions.map((s) => `
                 <tr><td class="px-4 py-2.5">${s.date}</td><td class="px-4 py-2.5 font-bold">${esc(s.sessionName)}</td>${appData.teamMembers.map((m) => `<td class="px-3 py-2.5 text-right">${s.scores[m.id] ?? '—'}%</td>`).join('')}<td class="px-4 py-2.5 text-right font-bold text-emerald-600">${s.alignmentScore}%</td><td class="px-4 py-2.5 text-slate-600">${esc(s.notes)}</td></tr>`).join('')}
             </tbody>
           </table>
         </div>`;
+      if (window.lucide) lucide.createIcons();
     }
 
     function addCalibration(e, program) {
@@ -2978,27 +3178,59 @@
 
     function renderTeamDistribution() {
       const mc = document.getElementById('main-content');
-      const plans = appData.teamDistribution.filter((d) => d.quarter === uiState.tdQuarter);
+      const f = getTabFilter('team-distribution');
+      const curQ = f.tdQuarter || appData.config.currentQuarter;
+      const hasRange = Boolean(f.dateStart || f.dateEnd);
+      const plans = appData.teamDistribution.filter((d) => {
+        if (f.memberFilter !== 'All' && d.memberId !== f.memberFilter) return false;
+        if (hasRange) return matchesDateRange(d.date || '', f.dateStart, f.dateEnd);
+        return d.quarter === curQ;
+      });
+      const quarters = Array.from(new Set([appData.config.currentQuarter, ...appData.teamDistribution.map((d) => d.quarter)])).sort().reverse();
       mc.innerHTML = `
-        <form onsubmit="addDistribution(event)" class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-5 gap-2">
-          <input id="td-q" type="text" required value="${esc(uiState.tdQuarter)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold text-slate-500">Filters:</span>
+            <select onchange="setTabFilter('team-distribution','tdQuarter',this.value); renderTeamDistribution()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-semibold">
+              ${quarters.map((q) => `<option value="${esc(q)}" ${curQ===q?'selected':''}>${esc(q)}</option>`).join('')}
+            </select>
+            <select onchange="setTabFilter('team-distribution','memberFilter',this.value); renderTeamDistribution()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+              <option value="All">All QA Members</option>
+              ${appData.teamMembers.map((m) => `<option value="${m.id}" ${f.memberFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}
+            </select>
+            ${tabDateRangeBarHtml('team-distribution', 'renderTeamDistribution()', 'Date Range:')}
+          </div>
+          <span class="text-xs font-semibold text-slate-500">${plans.length} assignments</span>
+        </div>
+        <form onsubmit="addDistribution(event)" class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-6 gap-2">
+          <input id="td-q" type="text" required value="${esc(curQ)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+          <input id="td-date" type="date" value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <select id="td-mem" class="rounded-lg border border-slate-300 px-3 py-2 text-xs">${appData.teamMembers.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>
-          <input id="td-area" type="text" required placeholder="Primary Ownership Area..." class="rounded-lg border border-slate-300 px-3 py-2 text-xs sm:col-span-2" />
-          <button type="submit" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-4 py-2">+ Assign</button>
+          <input id="td-area" type="text" required placeholder="Primary responsibility / focus..." class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+          <button type="submit" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">+ Assign</button>
         </form>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-          ${plans.length === 0 ? `<div class="md:col-span-3 bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-400">No assignments yet for ${esc(uiState.tdQuarter)}.</div>` : plans.map((p) => {
+          ${plans.length === 0 ? `<div class="md:col-span-3 bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-400">No quarterly assignments logged for ${esc(curQ)}.</div>` : plans.map((p) => {
             const m = appData.teamMembers.find((x) => x.id === p.memberId);
-            return `<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm"><p class="text-[11px] font-bold text-indigo-600">${esc(p.quarter)}</p><h4 class="font-bold text-slate-900 text-sm mt-1">${esc(m?.name || p.memberId)}</h4><p class="text-xs text-slate-600 mt-1">${esc(p.primaryArea)}</p></div>`;
+            return `
+              <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2">
+                <div class="flex items-center justify-between">
+                  <strong class="text-sm text-slate-900">${esc(m?.name || p.memberId)}</strong>
+                  <span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${esc(p.quarter)}</span>
+                </div>
+                <p class="text-xs text-slate-700">${esc(p.primaryArea)}</p>
+                ${p.date ? `<p class="text-[11px] text-slate-400">Assigned: ${esc(p.date)}</p>` : ''}
+              </div>`;
           }).join('')}
         </div>`;
+      if (window.lucide) lucide.createIcons();
     }
 
     function addDistribution(e) {
       e.preventDefault();
       const q = document.getElementById('td-q').value.trim();
-      uiState.tdQuarter = q;
-      appData.teamDistribution.unshift({ id: 'td-' + Date.now(), quarter: q, memberId: document.getElementById('td-mem').value, primaryArea: document.getElementById('td-area').value.trim() });
+      setTabFilter('team-distribution', 'tdQuarter', q);
+      appData.teamDistribution.unshift({ id: 'td-' + Date.now(), quarter: q, date: document.getElementById('td-date').value, memberId: document.getElementById('td-mem').value, primaryArea: document.getElementById('td-area').value.trim() });
       saveState();
       renderTeamDistribution();
       showToast('Quarterly assignment saved!');
@@ -3006,13 +3238,21 @@
 
     function renderProfilesView() {
       const mc = document.getElementById('main-content');
+      const f = getTabFilter('profiles');
       const m = appData.teamMembers.find((x) => x.id === uiState.selectedProfileId) || appData.teamMembers[0];
-      const tktCnt = appData.handledTickets.filter((t) => t.memberId === m.id).length;
-      const ataAvg = getAtaAlignmentAvg(m.name);
-      const triadsCnt = appData.triads.filter((t) => t.memberId === m.id).length;
+      const tktCnt = appData.handledTickets.filter((t) => t.memberId === m.id && (f.year === 'All' || Number((t.date || '').slice(0, 4)) === Number(f.year)) && matchesDateRange(t.date, f.dateStart, f.dateEnd)).length;
+      const validAta = appData.ataAudits.filter((a) => !isExcludedAta(a) && a.alignmentScore !== null && a.auditorName.toLowerCase() === m.name.toLowerCase() && (f.year === 'All' || Number((a.auditDate || '').slice(0, 4)) === Number(f.year)) && matchesDateRange(a.auditDate, f.dateStart, f.dateEnd));
+      const ataAvg = validAta.length ? Math.round((validAta.reduce((s, a) => s + Number(a.alignmentScore), 0) / validAta.length) * 10) / 10 : null;
+      const triadsCnt = appData.triads.filter((t) => t.memberId === m.id && (f.year === 'All' || Number((t.date || '').slice(0, 4)) === Number(f.year)) && matchesDateRange(t.date, f.dateStart, f.dateEnd)).length;
       mc.innerHTML = `
-        <div class="flex flex-wrap gap-2">
-          ${appData.teamMembers.map((x) => `<button onclick="uiState.selectedProfileId='${x.id}'; renderProfilesView()" class="px-4 py-2 rounded-xl text-xs font-bold border ${x.id===m.id ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-200 text-slate-700'}">${esc(x.name)}</button>`).join('')}
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
+          <div class="flex flex-wrap gap-2">
+            ${appData.teamMembers.map((x) => `<button onclick="uiState.selectedProfileId='${x.id}'; renderProfilesView()" class="px-4 py-1.5 rounded-lg text-xs font-bold border ${x.id===m.id ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-200 text-slate-700'}">${esc(x.name)}</button>`).join('')}
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${tabYearSelectHtml('profiles', 'renderProfilesView()', true)}
+            ${tabDateRangeBarHtml('profiles', 'renderProfilesView()', 'Date Range:')}
+          </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
           ${kpiTile('ATA Alignment Avg', ataAvg !== null ? ataAvg + '%' : '—', 'Submitted audits', 'text-emerald-600')}
@@ -3023,29 +3263,55 @@
           <div><h4 class="font-bold text-slate-900">${esc(m.name)}</h4><p class="text-xs text-slate-500">${esc(m.role)} • ${esc(m.email)}</p></div>
           <button onclick="navigateTo('kpi-${m.id}')" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Open 12-KPI Scorecard →</button>
         </div>`;
+      if (window.lucide) lucide.createIcons();
     }
 
     function renderReportsView() {
       const mc = document.getElementById('main-content');
+      const f = getTabFilter('reports');
+      const hasRange = Boolean(f.dateStart || f.dateEnd);
       mc.innerHTML = `
-        <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h3 class="font-bold text-slate-900 text-base">Executive Team Performance &amp; Error Breakdown Reports</h3>
-            <p class="text-xs text-slate-500 mt-1">Separates T1 General, Wins, and Technical Team performance &amp; exact failed attributes — excluding Heba Elsobky &amp; Mohamed Halim.</p>
+        <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 class="font-bold text-slate-900 text-base">Executive Team Performance &amp; Error Breakdown Reports</h3>
+              <p class="text-xs text-slate-500 mt-1">Separates T1 General, Wins, and Technical Team performance &amp; exact failed attributes.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="generateExecutiveTeamPdf('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd)" class="px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm">Download Team PDF Summary</button>
+              <button onclick="openDownloadReportModal()" class="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm">Open Excel / Custom Exporter</button>
+            </div>
           </div>
-          <div class="flex flex-wrap gap-2">
-            <button onclick="generateExecutiveTeamPdf('All')" class="px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm">Download Team PDF Summary</button>
-            <button onclick="openDownloadReportModal()" class="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm">Open Excel / Custom Exporter</button>
+          <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs text-slate-500">Independent Report Filters:</span>
+            <div class="flex flex-wrap items-center gap-2">
+              ${tabYearSelectHtml('reports', 'renderReportsView()', true)}
+              ${tabDateRangeBarHtml('reports', 'renderReportsView()', 'Report Date Range:')}
+            </div>
           </div>
         </div>`;
+      if (window.lucide) lucide.createIcons();
     }
 
     function renderTasksView() {
       const mc = document.getElementById('main-content');
-      const alerts = computeComplianceAlerts();
+      const f = getTabFilter('tasks');
+      const allAlerts = computeComplianceAlerts();
+      const cats = ['All', 'Missed Targets', 'Pending Submissions', 'Upcoming Calibrations', 'Overdue Tasks'];
+      const alerts = allAlerts.filter((a) => {
+        if (f.category !== 'All' && a.category !== f.category) return false;
+        if (f.search.trim() && !`${a.title} ${a.detail} ${a.owner}`.toLowerCase().includes(f.search.toLowerCase())) return false;
+        return true;
+      });
       mc.innerHTML = `
+        <div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-1.5">
+            ${cats.map((c) => `<button onclick="setTabFilter('tasks','category','${c}'); renderTasksView()" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${f.category===c ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${c}</button>`).join('')}
+          </div>
+          <input type="text" value="${esc(f.search)}" oninput="setTabFilter('tasks','search',this.value); renderTasksView()" placeholder="Search tasks or owners..." class="text-xs border border-slate-200 rounded-lg px-3 py-1.5 w-52" />
+        </div>
         <div class="space-y-3">
-          ${alerts.map((a) => `
+          ${alerts.length === 0 ? `<div class="bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-400">No tasks match your filter.</div>` : alerts.map((a) => `
             <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div class="flex items-center gap-2"><strong class="text-sm text-slate-900">${esc(a.title)}</strong><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${a.severity==='high'?'bg-rose-100 text-rose-700':a.severity==='medium'?'bg-amber-100 text-amber-700':'bg-indigo-100 text-indigo-700'}">${esc(a.category)}</span></div>
@@ -3072,8 +3338,8 @@
             </form>
           </div>
           <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-            <h3 class="font-bold text-slate-900 text-sm">Workspace &amp; Exclusion Rules</h3>
-            <p class="text-xs text-slate-600">Automatically excluded from all uploads, charts, and reports: <strong>Heba Elsobky</strong>, <strong>Mohamed Halim</strong>.</p>
+            <h3 class="font-bold text-slate-900 text-sm">Workspace Administration</h3>
+            <p class="text-xs text-slate-600">Manage local workspace data and annual configurations.</p>
             <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
               <div><p class="text-xs font-bold text-slate-800">Reset Workspace</p><p class="text-[11px] text-slate-500">Clear all uploaded audits and local records</p></div>
               <button onclick="resetCleanWorkspace()" class="px-3.5 py-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold">Reset Workspace</button>

@@ -1607,9 +1607,9 @@
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 ${chartCard('ch-1', 'Chart 1: Overall QA Score Trend', 'Average QA score % by team with target reference line', ['line', 'area', 'bar'], 'line')}
                 ${chartCard('ch-2', 'Chart 2: Team Performance Comparison', 'Ranked teams with audit volume & target highlight', ['horizontalBar', 'bar', 'line', 'doughnut'], 'horizontalBar')}
-                ${chartCard('ch-3', 'Chart 3: Error Distribution by Category', 'Breakdown of QA categories (respects Data Scope filter)', ['doughnut', 'pie', 'bar', 'horizontalBar', 'polarArea'], 'doughnut')}
-                ${chartCard('ch-4', 'Chart 4: Error Trend by Category', 'Multi-series volume over time (respects Data Scope filter)', ['line', 'area', 'bar'], 'line')}
-                <div class="lg:col-span-2">${chartCard('ch-5', 'Chart 5: Team Performance Distribution', 'Agents grouped into 95–100%, 90–94%, 80–89%, <80% bands', ['bar', 'horizontalBar', 'line'], 'bar')}</div>
+                ${chartCard('ch-3', 'Chart 3: Error Distribution by Attribute', 'Exact QA attribute breakdown (respects Data Scope filter)', ['doughnut', 'pie', 'bar', 'horizontalBar', 'polarArea'], 'doughnut')}
+                ${chartCard('ch-4', 'Chart 4: Error Trend by Attribute', 'Multi-series exact attribute volume over time (respects Data Scope filter)', ['line', 'area', 'bar'], 'line')}
+                <div class="lg:col-span-2">${chartCard('ch-5', 'Chart 5: Auditor Performance & Volume', 'Each auditor’s average team QA score (%) and total audit count', ['bar', 'horizontalBar', 'line'], 'bar')}</div>
               </div>
             ` : uiState.qaChartLevel === 'agent' ? `
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -1964,14 +1964,19 @@
         if (c3) {
           const t3 = getType('ch-3', 'doughnut');
           const map = {};
-          evals.forEach((e) => getScopedAttrs(e).forEach((f) => { map[f.category] = (map[f.category] || 0) + 1; }));
+          evals.forEach((e) => getScopedAttrs(e).forEach((f) => { map[f.label] = (map[f.label] || 0) + 1; }));
           const ent = Object.entries(map).sort((a, b) => b[1] - a[1]);
           const isHoriz = t3 === 'horizontalBar';
           const base = isHoriz ? 'bar' : t3;
           chartInstances.ch3 = new Chart(c3, {
             type: base,
-            data: { labels: ent.map((x) => x[0]), datasets: [{ label: 'Count', data: ent.map((x) => x[1]), backgroundColor: CHART_COLORS }] },
-            options: (base === 'bar') ? { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false } : { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right' } } }
+            data: {
+              labels: ent.map((x) => x[0]),
+              datasets: [{ label: 'Count', data: ent.map((x) => x[1]), backgroundColor: ent.map((_, i) => CHART_COLORS[i % CHART_COLORS.length]) }]
+            },
+            options: (base === 'bar')
+              ? { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false }
+              : { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right' } } }
           });
         }
 
@@ -1979,21 +1984,23 @@
         if (c4) {
           const t4 = getType('ch-4', 'line');
           const base = t4 === 'bar' ? 'bar' : 'line';
-          const cats = Array.from(new Set(evals.flatMap((e) => getScopedAttrs(e).map((f) => f.category)))).slice(0, 6);
+          const attrTotals = {};
+          evals.forEach((e) => getScopedAttrs(e).forEach((f) => { attrTotals[f.label] = (attrTotals[f.label] || 0) + 1; }));
+          const attrs = Object.entries(attrTotals).sort((a, b) => b[1] - a[1]).slice(0, 8).map((x) => x[0]);
           chartInstances.ch4 = new Chart(c4, {
             type: base,
             data: {
               labels: buckets,
-              datasets: cats.map((cat, i) => ({
-                label: cat,
-                data: buckets.map((b) => evals.filter((e) => getBucket(e) === b).reduce((s, e) => s + getScopedAttrs(e).filter((f) => f.category === cat).length, 0)),
+              datasets: attrs.map((attr, i) => ({
+                label: attr,
+                data: buckets.map((b) => evals.filter((e) => getBucket(e) === b).reduce((s, e) => s + getScopedAttrs(e).filter((f) => f.label === attr).length, 0)),
                 borderColor: CHART_COLORS[i % CHART_COLORS.length],
                 backgroundColor: t4 === 'area' ? `${CHART_COLORS[i % CHART_COLORS.length]}25` : CHART_COLORS[i % CHART_COLORS.length],
                 fill: t4 === 'area',
                 tension: 0.3
               }))
             },
-            options: { responsive: true, maintainAspectRatio: false }
+            options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } } }
           });
         }
 
@@ -2002,27 +2009,62 @@
           const t5 = getType('ch-5', 'bar');
           const isHoriz = t5 === 'horizontalBar';
           const base = isHoriz ? 'bar' : t5;
-          const teams = Object.keys(TEAM_SCHEMAS).filter((k) => evals.some((e) => e.sheet === k));
-          const bands = [
-            { label: '95–100% Excellent', color: '#10b981', fn: (v) => v >= 95 },
-            { label: '90–94% Meets', color: '#3b82f6', fn: (v) => v >= 90 && v < 95 },
-            { label: '80–89% Needs Imp.', color: '#f59e0b', fn: (v) => v >= 80 && v < 90 },
-            { label: '<80% Below', color: '#ef4444', fn: (v) => v < 80 }
-          ];
-          const ds = bands.map((b) => ({
-            label: b.label,
-            backgroundColor: b.color,
-            borderColor: b.color,
-            data: teams.map((k) => {
-              const agMap = {};
-              evals.filter((e) => e.sheet === k).forEach((e) => { (agMap[e.agentName] = agMap[e.agentName] || []).push(e.score); });
-              return Object.values(agMap).filter((sc) => b.fn(sc.reduce((a, x) => a + x, 0) / sc.length)).length;
-            })
-          }));
+          const audMap = {};
+          evals.forEach((e) => {
+            const aud = e.takerName || 'Unknown Auditor';
+            if (!audMap[aud]) audMap[aud] = { sum: 0, count: 0 };
+            audMap[aud].sum += e.score;
+            audMap[aud].count += 1;
+          });
+          const auditors = Object.entries(audMap)
+            .map(([name, d]) => ({ name, count: d.count, avg: Math.round((d.sum / d.count) * 10) / 10 }))
+            .sort((a, b) => b.count - a.count);
+
           chartInstances.ch5 = new Chart(c5, {
             type: base,
-            data: { labels: teams.map((k) => TEAM_SCHEMAS[k].label), datasets: ds },
-            options: { indexAxis: isHoriz ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: base === 'bar' ? { x: { stacked: true }, y: { stacked: true, beginAtZero: true } } : { y: { beginAtZero: true } } }
+            data: {
+              labels: auditors.map((a) => `${a.name} (${a.count})`),
+              datasets: [
+                {
+                  type: base,
+                  label: 'Avg Team Score (%)',
+                  data: auditors.map((a) => a.avg),
+                  backgroundColor: auditors.map((a) => a.avg >= target ? '#10b981' : a.avg >= target - 5 ? '#f59e0b' : '#ef4444'),
+                  borderColor: '#4f46e5',
+                  borderRadius: base === 'bar' ? 6 : 0,
+                  ...(isHoriz ? { xAxisID: 'x' } : { yAxisID: 'y' })
+                },
+                {
+                  type: isHoriz ? 'bar' : 'line',
+                  label: 'Audit Count',
+                  data: auditors.map((a) => a.count),
+                  backgroundColor: 'rgba(79,70,229,0.2)',
+                  borderColor: '#4f46e5',
+                  borderWidth: 2.5,
+                  tension: 0.3,
+                  borderRadius: isHoriz ? 6 : 0,
+                  ...(isHoriz ? { xAxisID: 'x1' } : { yAxisID: 'y1' })
+                }
+              ]
+            },
+            options: isHoriz
+              ? {
+                  indexAxis: 'y',
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  scales: {
+                    x: { min: 0, max: 100, title: { display: true, text: 'Avg Score (%)' } },
+                    x1: { position: 'top', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Audit Count' } }
+                  }
+                }
+              : {
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  scales: {
+                    y: { min: 0, max: 100, title: { display: true, text: 'Avg Score (%)' } },
+                    y1: { position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Audit Count' } }
+                  }
+                }
           });
         }
       } else if (uiState.qaChartLevel === 'agent') {

@@ -1794,9 +1794,14 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                 <span class="text-xs text-slate-400">to</span>
                 <input type="date" value="${esc(uiState.pdfDateEnd)}" onchange="uiState.pdfDateEnd=this.value" class="text-xs border border-slate-200 rounded-lg px-2 py-1 bg-white" />` : ''}
             </div>
-            <button onclick="triggerQaDashboardPdfSummary()" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
-              <i data-lucide="file-text" class="w-3.5 h-3.5"></i> Team PDF Summary (with Charts)
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="triggerQaDashboardPdfSummary()" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="file-text" class="w-3.5 h-3.5"></i> Team PDF Summary (with Charts)
+              </button>
+              <button onclick="openEmailPdfSummaryModal()" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="mail" class="w-3.5 h-3.5"></i> Email PDF Summary
+              </button>
+            </div>
           </div>
         </div>
 
@@ -2855,6 +2860,26 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       generateExecutiveTeamPdf(uiState.pdfPeriodMode, uiState.pdfDateStart, uiState.pdfDateEnd, uiState.pdfPeriodValue);
     }
 
+    // Shared helper to resolve PDF/Email period rows & human-readable period label
+    function resolvePdfSummaryRows(mode = 'All', start = '', end = '', periodVal = '') {
+      let rows = appData.rawEvaluations.filter((e) => !isExcludedEvaluation(e));
+      let periodLabel = 'All Dates';
+      if (mode === 'CurrentFilter') {
+        rows = getFilteredQaEvals();
+        periodLabel = 'Active QA Filter';
+      } else if (mode === 'Month' && periodVal) {
+        rows = rows.filter((e) => (e.date || '').startsWith(periodVal));
+        periodLabel = `Month ${periodVal}`;
+      } else if (mode === 'Week' && periodVal) {
+        rows = rows.filter((e) => getIsoWeek(e.date) === periodVal);
+        periodLabel = `Week ${periodVal}`;
+      } else if (mode === 'Custom' && (start || end)) {
+        rows = rows.filter((e) => matchesDateRange(e.date, start, end));
+        periodLabel = `${start || 'Start'} to ${end || 'Present'}`;
+      }
+      return { rows, periodLabel };
+    }
+
     // Offscreen High-DPI Chart.js Renderer for Executive PDF Export
     function renderOffscreenChartDataUrl(width, height, chartConfig) {
       if (!window.Chart) return '';
@@ -2892,13 +2917,9 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       }
     }
 
-    function generateExecutiveTeamPdf(mode = 'All', start = '', end = '', periodVal = '') {
-      let rows = appData.rawEvaluations.filter((e) => !isExcludedEvaluation(e));
-      let periodLabel = 'All Dates';
-      if (mode === 'CurrentFilter') { rows = getFilteredQaEvals(); periodLabel = 'Active QA Filter'; }
-      else if (mode === 'Month' && periodVal) { rows = rows.filter((e) => (e.date || '').startsWith(periodVal)); periodLabel = `Month ${periodVal}`; }
-      else if (mode === 'Week' && periodVal) { rows = rows.filter((e) => getIsoWeek(e.date) === periodVal); periodLabel = `Week ${periodVal}`; }
-      else if (mode === 'Custom' && (start || end)) { rows = rows.filter((e) => matchesDateRange(e.date, start, end)); periodLabel = `${start || 'Start'} to ${end || 'Present'}`; }
+    // Build self-contained Executive Summary HTML (used for both PDF Print & HTML Email dispatch)
+    function buildExecutiveTeamPdfHtml(mode = 'All', start = '', end = '', periodVal = '', forEmail = false) {
+      const { rows, periodLabel } = resolvePdfSummaryRows(mode, start, end, periodVal);
 
       const target = Number(appData.config.qaTarget || 90);
       const overallAvg = rows.length ? Math.round((rows.reduce((s, r) => s + r.score, 0) / rows.length) * 10) / 10 : 0;
@@ -2949,27 +2970,59 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         }
       }) : '';
 
-      // 2. Score Bracket Distribution Chart
-      const tier100 = rows.filter((r) => r.score >= 100).length;
-      const tier90 = rows.filter((r) => r.score >= target && r.score < 100).length;
-      const tier75 = rows.filter((r) => r.score >= 75 && r.score < target).length;
-      const tierLow = rows.filter((r) => r.score < 75).length;
-      const execTierChartImg = rows.length ? renderOffscreenChartDataUrl(520, 230, {
-        type: 'doughnut',
+      // 2. Agent Overall QA Score During the Months (Regardless of Role / Team)
+      const distinctMonths = Array.from(new Set(rows.map((r) => (r.date || '').slice(0, 7)).filter((m) => m.length === 7))).sort();
+      const monthsSpanText = distinctMonths.length > 1
+        ? `${distinctMonths[0]} to ${distinctMonths[distinctMonths.length - 1]} (${distinctMonths.length} months)`
+        : distinctMonths.length === 1
+          ? distinctMonths[0]
+          : 'All Uploaded Dates';
+
+      const crossRoleByAgent = {};
+      rows.forEach((r) => {
+        const ag = r.agentName || 'Unknown Agent';
+        if (!crossRoleByAgent[ag]) crossRoleByAgent[ag] = { sum: 0, cnt: 0, months: new Set() };
+        crossRoleByAgent[ag].sum += r.score;
+        crossRoleByAgent[ag].cnt++;
+        const mKey = (r.date || '').slice(0, 7);
+        if (mKey.length === 7) crossRoleByAgent[ag].months.add(mKey);
+      });
+      const rankedCrossRoleAgents = Object.entries(crossRoleByAgent)
+        .map(([name, v]) => ({
+          name,
+          avg: Math.round((v.sum / v.cnt) * 10) / 10,
+          cnt: v.cnt,
+          monthCnt: v.months.size
+        }))
+        .sort((a, b) => b.avg - a.avg);
+
+      const agentChartHeight = Math.max(230, Math.min(540, rankedCrossRoleAgents.length * 20 + 55));
+      const execAgentOverallChartImg = rankedCrossRoleAgents.length ? renderOffscreenChartDataUrl(520, agentChartHeight, {
+        type: 'bar',
+        plugins: [barValueLabelPlugin],
         data: {
-          labels: [
-            `100% Perfect (${tier100.toLocaleString()})`,
-            `${target}–99% Target Met (${tier90.toLocaleString()})`,
-            `75–${target - 1}% Coaching (${tier75.toLocaleString()})`,
-            `<75% Critical (${tierLow.toLocaleString()})`
-          ],
-          datasets: [{
-            data: [tier100, tier90, tier75, tierLow],
-            backgroundColor: ['#10b981', '#4f46e5', '#f59e0b', '#ef4444']
-          }]
+          labels: rankedCrossRoleAgents.map((a) => `${a.name} (${a.cnt})`),
+          datasets: [
+            {
+              label: 'Overall QA Score (%) — All Roles',
+              data: rankedCrossRoleAgents.map((a) => a.avg),
+              backgroundColor: rankedCrossRoleAgents.map((a) => a.avg >= target ? '#10b981' : a.avg >= target - 5 ? '#f59e0b' : '#ef4444'),
+              borderRadius: 4
+            },
+            {
+              type: 'line',
+              label: `Target (${target}%)`,
+              data: rankedCrossRoleAgents.map(() => target),
+              borderColor: '#4f46e5',
+              borderDash: [5, 4],
+              pointRadius: 0
+            }
+          ]
         },
         options: {
-          plugins: { legend: { position: 'right', labels: { boxWidth: 12, font: { size: 10 } } } }
+          indexAxis: 'y',
+          scales: { x: { min: 0, max: 114 } },
+          plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 10 } } } }
         }
       }) : '';
 
@@ -3060,7 +3113,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         const agentsMeeting = agRows.filter((a) => a.avg >= target).length;
         const errRows = Object.entries(attrCnt).sort((a, b) => b[1] - a[1]);
 
-        // Team Chart 1: Agent QA Score Ranking (Top 15 if huge roster)
         const chartAgents = agRows.slice(0, 15);
         const teamAgentChartImg = chartAgents.length ? renderOffscreenChartDataUrl(500, Math.max(210, chartAgents.length * 22 + 50), {
           type: 'bar',
@@ -3081,7 +3133,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           }
         }) : '';
 
-        // Team Chart 2: Team Failed Attributes Breakdown
         const topTeamErrs = errRows.slice(0, 10);
         const teamAttrChartImg = topTeamErrs.length ? renderOffscreenChartDataUrl(500, Math.max(210, topTeamErrs.length * 22 + 50), {
           type: 'bar',
@@ -3100,7 +3151,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           }
         }) : '';
 
-        // Optional Wins Retention Chart
         const winsRetRows = key === 'Wins_Raw_Data' ? tr.filter((r) => r.retained === 'Yes' || r.retained === 'No') : [];
         const retYes = winsRetRows.filter((r) => r.retained === 'Yes').length;
         const retPct = winsRetRows.length ? Math.round((retYes / winsRetRows.length) * 1000) / 10 : null;
@@ -3146,7 +3196,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
               </span>
             </div>
 
-            <!-- Team KPI Strip -->
             <div style="display:grid;grid-template-columns:repeat(${retPct !== null ? 5 : 4},1fr);gap:10px;margin-bottom:16px;">
               <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px;background:#f8fafc;">
                 <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">Team QA Average</div>
@@ -3171,7 +3220,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
               </div>` : ''}
             </div>
 
-            <!-- Team Visual Charts Grid -->
             ${tr.length > 0 ? `
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px;page-break-inside:avoid;">
                 <div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;background:#ffffff;">
@@ -3190,7 +3238,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                 </div>` : ''}
             ` : ''}
 
-            <!-- Agent Performance Table -->
             <div style="margin-bottom:14px;page-break-inside:avoid;">
               <div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">Agent Performance Breakdown</div>
               <table style="width:100%;border-collapse:collapse;font-size:11px;">
@@ -3218,7 +3265,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
               </table>
             </div>
 
-            <!-- Attribute Error Share Table -->
             ${errRows.length ? `
               <div style="page-break-inside:avoid;">
                 <div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">Exact Attribute Error Share</div>
@@ -3269,11 +3315,15 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           </style>
         </head>
         <body>
-          <!-- Interactive Print Toolbar (Hidden on PDF output) -->
-          <div class="no-print" style="display:flex;align-items:center;justify-content:space-between;background:#0f172a;color:#fff;padding:10px 16px;border-radius:10px;margin-bottom:20px;">
-            <span style="font-size:12px;font-weight:600;">Executive PDF Report Ready • Includes Overview &amp; Per-Team Charts Breakdown</span>
-            <button onclick="window.print()" style="background:#4f46e5;color:#fff;border:none;padding:7px 16px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;">Print / Save as PDF</button>
-          </div>
+          ${!forEmail ? `
+          <!-- Interactive Print & Email Toolbar (Hidden on PDF output) -->
+          <div class="no-print" style="display:flex;align-items:center;justify-content:space-between;background:#0f172a;color:#fff;padding:10px 16px;border-radius:10px;margin-bottom:20px;gap:12px;">
+            <span style="font-size:12px;font-weight:600;">Executive PDF Report Ready • Includes Cross-Role Agent Score &amp; Per-Team Charts</span>
+            <div style="display:flex;gap:8px;">
+              <button onclick="if(window.opener && window.opener.openEmailPdfSummaryModal){ window.opener.focus(); window.opener.openEmailPdfSummaryModal('${esc(mode)}','${esc(start)}','${esc(end)}','${esc(periodVal)}'); }" style="background:#059669;color:#fff;border:none;padding:7px 14px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;">Email This Summary</button>
+              <button onclick="window.print()" style="background:#4f46e5;color:#fff;border:none;padding:7px 16px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;">Print / Save as PDF</button>
+            </div>
+          </div>` : ''}
 
           <!-- Executive Header -->
           <div style="display:flex;align-items:flex-start;justify-content:space-between;border-bottom:3px solid #0f172a;padding-bottom:12px;margin-bottom:16px;">
@@ -3318,14 +3368,15 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           <!-- Executive 2x2 Charts Breakdown -->
           <h2 style="font-size:15px;margin:0 0 10px 0;color:#0f172a;">Executive Charts Breakdown (Cross-Team Overview)</h2>
           ${rows.length === 0 ? `<p style="padding:24px;border:1px dashed #cbd5e1;border-radius:10px;text-align:center;font-size:12px;color:#64748b;">No audit records in the selected period.</p>` : `
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:18px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:18px;align-items:start;">
               <div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;">
                 <div style="font-size:12px;font-weight:700;margin-bottom:6px;">1. Team QA Performance Comparison vs ${target}% Target</div>
                 ${execTeamChartImg ? `<img src="${execTeamChartImg}" style="width:100%;height:auto;display:block;" />` : ''}
               </div>
               <div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;">
-                <div style="font-size:12px;font-weight:700;margin-bottom:6px;">2. Audit Score Tier Distribution</div>
-                ${execTierChartImg ? `<img src="${execTierChartImg}" style="width:100%;height:auto;display:block;" />` : ''}
+                <div style="font-size:12px;font-weight:700;margin-bottom:2px;">2. Agent Overall QA Score Across Months (All Roles Combined)</div>
+                <div style="font-size:10px;color:#64748b;margin-bottom:6px;">Months: ${esc(monthsSpanText)} • Combined regardless of role/team</div>
+                ${execAgentOverallChartImg ? `<img src="${execAgentOverallChartImg}" style="width:100%;height:auto;display:block;" />` : ''}
               </div>
               <div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;">
                 <div style="font-size:12px;font-weight:700;margin-bottom:6px;">3. Weekly QA Score Progression by Team</div>
@@ -3342,6 +3393,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           ${buildTeamSection('Wins_Raw_Data', '2. Wins Team — Charts, Retention & Performance Breakdown', '#10b981')}
           ${buildTeamSection('Technical_Raw_Data', '3. Technical Team — Charts & Performance Breakdown', '#f59e0b')}
 
+          ${!forEmail ? `
           <script>
             window.onload = function() {
               var imgs = Array.prototype.slice.call(document.images || []);
@@ -3351,24 +3403,464 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                 setTimeout(function() { window.print(); }, 180);
               });
             };
-          <\/script>
+          <\/script>` : ''}
         </body>
         </html>`;
 
+      return {
+        html,
+        periodLabel,
+        stats: {
+          totalAudits: rows.length,
+          overallAvg,
+          overallPass100,
+          overallFailed,
+          overallCommented,
+          uniqueAgents,
+          criticalZeros,
+          target,
+          monthsSpanText,
+          teamSummary,
+          rankedCrossRoleAgents,
+          topGlobalAttrs
+        }
+      };
+    }
+
+    function generateExecutiveTeamPdf(mode = 'All', start = '', end = '', periodVal = '') {
+      const { html } = buildExecutiveTeamPdfHtml(mode, start, end, periodVal, false);
       const w = window.open('', '_blank');
       if (!w) return showToast('Pop-up blocked. Please allow pop-ups to print PDF.', 'warning');
       w.document.write(html);
       w.document.close();
     }
 
+    // =========================================================================
+    // EMAIL PDF SUMMARY ENGINE (Direct EmailJS / Webhook API + Gmail/Outlook/Mailto + Rich HTML Copy)
+    // =========================================================================
+    const EMAIL_CFG_STORAGE_KEY = 'qa_ops_email_cfg_v1';
+
+    function loadEmailSummaryConfig() {
+      try {
+        const raw = localStorage.getItem(EMAIL_CFG_STORAGE_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (e) {}
+      return {
+        to: appData.teamMembers.map((m) => m.email).filter(Boolean).join(', '),
+        cc: '',
+        provider: 'emailjs', // emailjs | webhook
+        emailjsServiceId: '',
+        emailjsTemplateId: '',
+        emailjsPublicKey: '',
+        webhookUrl: '',
+        showApiSettings: false
+      };
+    }
+
+    function saveEmailSummaryConfig(patch) {
+      const cur = loadEmailSummaryConfig();
+      const next = { ...cur, ...patch };
+      try { localStorage.setItem(EMAIL_CFG_STORAGE_KEY, JSON.stringify(next)); } catch (e) {}
+      return next;
+    }
+
+    function buildEmailPlainTextSummary(periodLabel, stats) {
+      const teamLines = stats.teamSummary
+        .map((t) => `• ${t.label}: ${t.avg}% Avg (${t.cnt.toLocaleString()} audits)`)
+        .join('\n');
+      const topAgentsLines = stats.rankedCrossRoleAgents.slice(0, 8)
+        .map((a, idx) => `  ${idx + 1}. ${a.name}: ${a.avg}% (${a.cnt} audits)`)
+        .join('\n') || '  • No agent audits in selected period';
+      const topErrsLines = stats.topGlobalAttrs.slice(0, 5)
+        .map(([lbl, cnt], idx) => `  ${idx + 1}. ${lbl}: ${cnt} failure(s)`)
+        .join('\n') || '  • Zero failed attributes recorded';
+
+      return [
+        `Hi Team,`,
+        ``,
+        `Please find the QA Team Performance & Error Breakdown Summary for ${periodLabel} (Months covered: ${stats.monthsSpanText}).`,
+        ``,
+        `=== EXECUTIVE QA SNAPSHOT ===`,
+        `• Overall QA Average: ${stats.overallAvg}% (Target: ${stats.target}%)`,
+        `• Total Audits Completed: ${stats.totalAudits.toLocaleString()}`,
+        `• 100% Pass Rate: ${stats.overallPass100}%`,
+        `• Total Failed Attributes: ${stats.overallFailed.toLocaleString()}`,
+        `• Active Agents Evaluated: ${stats.uniqueAgents} (Critical Zero Audits: ${stats.criticalZeros})`,
+        ``,
+        `=== SEPARATED TEAM AVERAGES ===`,
+        teamLines,
+        ``,
+        `=== AGENT OVERALL SCORE ACROSS MONTHS (ALL ROLES COMBINED) ===`,
+        topAgentsLines,
+        ``,
+        `=== TOP PRIORITY FAILED ATTRIBUTES ===`,
+        topErrsLines,
+        ``,
+        `Note: The full Executive PDF Summary (with high-resolution charts breakdown) has been generated from QA Ops Central.`,
+        ``,
+        `Best regards,`,
+        `QA Operations Team`
+      ].join('\n');
+    }
+
+    function openEmailPdfSummaryModal(
+      mode = uiState.pdfPeriodMode,
+      start = uiState.pdfDateStart,
+      end = uiState.pdfDateEnd,
+      periodVal = uiState.pdfPeriodValue
+    ) {
+      const cfg = loadEmailSummaryConfig();
+      const allClean = appData.rawEvaluations.filter((e) => !isExcludedEvaluation(e));
+      const allMonths = Array.from(new Set(allClean.map((e) => (e.date || '').slice(0, 7)).filter((m) => m.length === 7))).sort().reverse();
+      const allWeeks = Array.from(new Set(allClean.map((e) => getIsoWeek(e.date)))).sort().reverse();
+
+      const { rows, periodLabel } = resolvePdfSummaryRows(mode, start, end, periodVal);
+      const target = Number(appData.config.qaTarget || 90);
+      const overallAvg = rows.length ? Math.round((rows.reduce((s, r) => s + r.score, 0) / rows.length) * 10) / 10 : 0;
+      const overallFailed = rows.reduce((s, r) => s + getFailedAttrs(r).length, 0);
+      const overallPass100 = rows.length ? Math.round((rows.filter((r) => r.score >= 100).length / rows.length) * 1000) / 10 : 0;
+      const criticalZeros = rows.filter((r) => r.score === 0).length;
+      const uniqueAgents = new Set(rows.map((r) => r.agentName).filter(Boolean)).size;
+      const distinctMonths = Array.from(new Set(rows.map((r) => (r.date || '').slice(0, 7)).filter((m) => m.length === 7))).sort();
+      const monthsSpanText = distinctMonths.length > 1
+        ? `${distinctMonths[0]} to ${distinctMonths[distinctMonths.length - 1]} (${distinctMonths.length} months)`
+        : distinctMonths[0] || 'All Uploaded Dates';
+
+      const teamSummary = Object.entries(TEAM_SCHEMAS).map(([k, v]) => {
+        const tr = rows.filter((r) => r.sheet === k);
+        return { label: v.label, cnt: tr.length, avg: tr.length ? Math.round((tr.reduce((s, r) => s + r.score, 0) / tr.length) * 10) / 10 : 0 };
+      });
+      const crossRoleMap = {};
+      rows.forEach((r) => {
+        const ag = r.agentName || 'Unknown Agent';
+        if (!crossRoleMap[ag]) crossRoleMap[ag] = { sum: 0, cnt: 0 };
+        crossRoleMap[ag].sum += r.score; crossRoleMap[ag].cnt++;
+      });
+      const rankedCrossRoleAgents = Object.entries(crossRoleMap)
+        .map(([name, v]) => ({ name, avg: Math.round((v.sum / v.cnt) * 10) / 10, cnt: v.cnt }))
+        .sort((a, b) => b.avg - a.avg);
+      const globalAttrMap = {};
+      rows.forEach((r) => getFailedAttrs(r).forEach((a) => { globalAttrMap[a.label] = (globalAttrMap[a.label] || 0) + 1; }));
+      const topGlobalAttrs = Object.entries(globalAttrMap).sort((a, b) => b[1] - a[1]);
+
+      const subjectDefault = `QA Team Performance & Charts Summary — ${periodLabel} (${overallAvg}% Avg)`;
+      const bodyDefault = buildEmailPlainTextSummary(periodLabel, {
+        totalAudits: rows.length,
+        overallAvg,
+        overallPass100,
+        overallFailed,
+        uniqueAgents,
+        criticalZeros,
+        target,
+        monthsSpanText,
+        teamSummary,
+        rankedCrossRoleAgents,
+        topGlobalAttrs
+      });
+
+      window._activeEmailModalState = { mode, start, end, periodVal };
+
+      openModal(`
+        <div class="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+          <div class="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                <i data-lucide="mail" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Send Email — Executive PDF Summary</h3>
+                <p class="text-xs text-slate-500">Period: <strong>${esc(periodLabel)}</strong> • ${rows.length.toLocaleString()} audits • Includes Cross-Role Agent Score &amp; Team Breakdowns</p>
+              </div>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+
+          <div class="p-5 overflow-y-auto space-y-4 flex-1">
+            <!-- Summary Period Selector -->
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-2">
+              <span class="text-xs font-bold text-slate-700">Report Period:</span>
+              <select onchange="uiState.pdfPeriodMode=this.value; uiState.pdfPeriodValue=''; openEmailPdfSummaryModal(this.value, uiState.pdfDateStart, uiState.pdfDateEnd, '')" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-semibold">
+                <option value="All" ${mode==='All'?'selected':''}>All Dates</option>
+                <option value="Month" ${mode==='Month'?'selected':''}>By Month</option>
+                <option value="Week" ${mode==='Week'?'selected':''}>By Week</option>
+                <option value="Custom" ${mode==='Custom'?'selected':''}>Custom Date Range</option>
+                <option value="CurrentFilter" ${mode==='CurrentFilter'?'selected':''}>Match Active QA Filter</option>
+              </select>
+              ${mode === 'Month' ? `
+                <select onchange="uiState.pdfPeriodValue=this.value; openEmailPdfSummaryModal('Month','','',this.value)" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+                  <option value="">Select Month...</option>
+                  ${allMonths.map((m) => `<option value="${m}" ${periodVal===m?'selected':''}>${m}</option>`).join('')}
+                </select>` : ''}
+              ${mode === 'Week' ? `
+                <select onchange="uiState.pdfPeriodValue=this.value; openEmailPdfSummaryModal('Week','','',this.value)" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+                  <option value="">Select Week...</option>
+                  ${allWeeks.map((w) => `<option value="${w}" ${periodVal===w?'selected':''}>${w}</option>`).join('')}
+                </select>` : ''}
+              ${mode === 'Custom' ? `
+                <input type="date" value="${esc(start)}" onchange="uiState.pdfDateStart=this.value; openEmailPdfSummaryModal('Custom',this.value,uiState.pdfDateEnd,'')" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white" />
+                <span class="text-xs text-slate-400">to</span>
+                <input type="date" value="${esc(end)}" onchange="uiState.pdfDateEnd=this.value; openEmailPdfSummaryModal('Custom',uiState.pdfDateStart,this.value,'')" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white" />` : ''}
+              <button type="button" onclick="generateExecutiveTeamPdf('${esc(mode)}','${esc(start)}','${esc(end)}','${esc(periodVal)}')" class="ml-auto px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5">
+                <i data-lucide="printer" class="w-3.5 h-3.5"></i> Open Printable PDF to Attach
+              </button>
+            </div>
+
+            <!-- Recipients & Quick Chips -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="sm:col-span-2">
+                <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
+                  <label class="text-xs font-bold text-slate-700">To (Comma-separated emails) *</label>
+                  <div class="flex flex-wrap gap-1">
+                    ${appData.teamMembers.filter((m) => m.email).map((m) => `
+                      <button type="button" onclick="appendRecipientEmail('${esc(m.email)}')" class="px-2 py-0.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold border border-indigo-200">+ ${esc(m.name)}</button>
+                    `).join('')}
+                  </div>
+                </div>
+                <input id="em-to" type="text" value="${esc(cfg.to)}" oninput="saveEmailSummaryConfig({to:this.value})" placeholder="manager@tempo.fit, qa-team@tempo.fit" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">CC (Optional)</label>
+                <input id="em-cc" type="text" value="${esc(cfg.cc)}" oninput="saveEmailSummaryConfig({cc:this.value})" placeholder="director@tempo.fit" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Subject *</label>
+                <input id="em-subject" type="text" value="${esc(subjectDefault)}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold" />
+              </div>
+            </div>
+
+            <!-- Editable Executive Summary Body -->
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="text-xs font-bold text-slate-700">Email Summary Message</label>
+                <label class="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
+                  <input id="em-auto-open-pdf" type="checkbox" checked class="rounded border-slate-300 text-indigo-600" />
+                  Also open PDF window so I can attach the PDF file
+                </label>
+              </div>
+              <textarea id="em-body" rows="8" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono leading-relaxed">${esc(bodyDefault)}</textarea>
+            </div>
+
+            <!-- Quick Mail Client & Rich HTML Copy Actions -->
+            <div class="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-bold text-indigo-950">Instant Send via Your Email Client:</span>
+                <button type="button" onclick="copyRichHtmlEmailReport()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center gap-1.5 shadow-2xs">
+                  <i data-lucide="clipboard-check" class="w-3.5 h-3.5"></i> Copy Rich HTML Report (With Charts)
+                </button>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button type="button" onclick="launchEmailClientCompose('gmail')" class="py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+                  <i data-lucide="send" class="w-3.5 h-3.5"></i> Compose in Gmail Web
+                </button>
+                <button type="button" onclick="launchEmailClientCompose('outlook')" class="py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+                  <i data-lucide="send" class="w-3.5 h-3.5"></i> Compose in Outlook Web
+                </button>
+                <button type="button" onclick="launchEmailClientCompose('mailto')" class="py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+                  <i data-lucide="mail" class="w-3.5 h-3.5"></i> Open Default Mail App
+                </button>
+              </div>
+            </div>
+
+            <!-- Automated Direct Cloud Email API (EmailJS or Webhook) -->
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+              <button type="button" onclick="const el=document.getElementById('em-api-panel'); el.classList.toggle('hidden');" class="w-full px-4 py-2.5 bg-slate-50 hover:bg-slate-100 flex items-center justify-between text-xs font-bold text-slate-700">
+                <span class="flex items-center gap-2"><i data-lucide="zap" class="w-3.5 h-3.5 text-emerald-600"></i> Direct Automated Email API (EmailJS / Webhook / Make / Zapier)</span>
+                <span class="text-[11px] text-indigo-600">Configure / Send Directly ▾</span>
+              </button>
+              <div id="em-api-panel" class="${cfg.emailjsServiceId || cfg.webhookUrl ? '' : 'hidden'} p-4 space-y-3 bg-white border-t border-slate-200">
+                <div class="flex gap-2">
+                  <select id="em-provider" onchange="saveEmailSummaryConfig({provider:this.value}); toggleEmailApiFields()" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-slate-50">
+                    <option value="emailjs" ${cfg.provider==='emailjs'?'selected':''}>EmailJS REST API (Sends HTML + Charts directly)</option>
+                    <option value="webhook" ${cfg.provider==='webhook'?'selected':''}>Custom Webhook / Supabase Edge Function URL</option>
+                  </select>
+                </div>
+                <div id="em-emailjs-fields" class="${cfg.provider==='webhook'?'hidden':''} grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input id="em-ejs-service" type="text" value="${esc(cfg.emailjsServiceId)}" oninput="saveEmailSummaryConfig({emailjsServiceId:this.value})" placeholder="EmailJS Service ID" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
+                  <input id="em-ejs-template" type="text" value="${esc(cfg.emailjsTemplateId)}" oninput="saveEmailSummaryConfig({emailjsTemplateId:this.value})" placeholder="EmailJS Template ID" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
+                  <input id="em-ejs-key" type="text" value="${esc(cfg.emailjsPublicKey)}" oninput="saveEmailSummaryConfig({emailjsPublicKey:this.value})" placeholder="EmailJS Public Key" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
+                </div>
+                <div id="em-webhook-fields" class="${cfg.provider==='webhook'?'':'hidden'}">
+                  <input id="em-webhook-url" type="url" value="${esc(cfg.webhookUrl)}" oninput="saveEmailSummaryConfig({webhookUrl:this.value})" placeholder="https://hook.eu1.make.com/... or Supabase Function URL" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono" />
+                </div>
+                <div class="flex items-center justify-between pt-1">
+                  <span id="em-api-status" class="text-[11px] text-slate-500">Sends full HTML report with embedded PNG charts &amp; KPI breakdown.</span>
+                  <button id="em-direct-send-btn" type="button" onclick="sendDirectApiEmailSummary()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                    <i data-lucide="send" class="w-3.5 h-3.5"></i> Send Automated Email Now
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>`);
+    }
+
+    function toggleEmailApiFields() {
+      const p = document.getElementById('em-provider')?.value || 'emailjs';
+      document.getElementById('em-emailjs-fields')?.classList.toggle('hidden', p === 'webhook');
+      document.getElementById('em-webhook-fields')?.classList.toggle('hidden', p !== 'webhook');
+    }
+
+    function appendRecipientEmail(email) {
+      const el = document.getElementById('em-to');
+      if (!el) return;
+      const parts = el.value.split(',').map((s) => s.trim()).filter(Boolean);
+      if (!parts.some((p) => p.toLowerCase() === email.toLowerCase())) {
+        parts.push(email);
+        el.value = parts.join(', ');
+        saveEmailSummaryConfig({ to: el.value });
+      }
+    }
+
+    function launchEmailClientCompose(targetClient) {
+      const to = (document.getElementById('em-to')?.value || '').trim();
+      const cc = (document.getElementById('em-cc')?.value || '').trim();
+      const subject = (document.getElementById('em-subject')?.value || '').trim();
+      const body = (document.getElementById('em-body')?.value || '').trim();
+      const alsoOpenPdf = Boolean(document.getElementById('em-auto-open-pdf')?.checked);
+
+      if (!to) return showToast('Please enter at least one recipient email address in To.', 'warning');
+      saveEmailSummaryConfig({ to, cc });
+
+      if (alsoOpenPdf && window._activeEmailModalState) {
+        const st = window._activeEmailModalState;
+        generateExecutiveTeamPdf(st.mode, st.start, st.end, st.periodVal);
+      }
+
+      if (targetClient === 'gmail') {
+        const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        window.open(gmailUrl, '_blank');
+      } else if (targetClient === 'outlook') {
+        const outlookUrl = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        window.open(outlookUrl, '_blank');
+      } else {
+        const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&body=${encodeURIComponent(body)}`;
+        window.location.href = mailtoUrl;
+      }
+      showToast('Email draft opened! Attach the generated PDF if desired.');
+    }
+
+    async function copyRichHtmlEmailReport() {
+      const st = window._activeEmailModalState || { mode: 'All', start: '', end: '', periodVal: '' };
+      const { html } = buildExecutiveTeamPdfHtml(st.mode, st.start, st.end, st.periodVal, true);
+      try {
+        if (navigator.clipboard && window.ClipboardItem) {
+          const blobHtml = new Blob([html], { type: 'text/html' });
+          const blobTxt = new Blob([document.getElementById('em-body')?.value || ''], { type: 'text/plain' });
+          await navigator.clipboard.write([new ClipboardItem({ 'text/html': blobHtml, 'text/plain': blobTxt })]);
+          showToast('Rich HTML report (with charts & tables) copied! Paste directly into Gmail or Outlook.');
+          return;
+        }
+      } catch (e) {}
+      // Fallback via hidden contenteditable container for iframe compatibility
+      const holder = document.createElement('div');
+      holder.contentEditable = 'true';
+      holder.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      holder.innerHTML = html;
+      document.body.appendChild(holder);
+      const range = document.createRange();
+      range.selectNodeContents(holder);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      try {
+        document.execCommand('copy');
+        showToast('Rich HTML report copied! Paste directly into your email body.');
+      } catch (err) {
+        copyTextToClipboard(document.getElementById('em-body')?.value || '');
+      }
+      sel.removeAllRanges();
+      document.body.removeChild(holder);
+    }
+
+    async function sendDirectApiEmailSummary() {
+      const to = (document.getElementById('em-to')?.value || '').trim();
+      const cc = (document.getElementById('em-cc')?.value || '').trim();
+      const subject = (document.getElementById('em-subject')?.value || '').trim();
+      const textBody = (document.getElementById('em-body')?.value || '').trim();
+      const provider = document.getElementById('em-provider')?.value || 'emailjs';
+      const statusEl = document.getElementById('em-api-status');
+      const btn = document.getElementById('em-direct-send-btn');
+
+      if (!to) return showToast('Please enter at least one recipient email in To.', 'warning');
+
+      const st = window._activeEmailModalState || { mode: 'All', start: '', end: '', periodVal: '' };
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = 'Rendering high-DPI charts & HTML PDF summary...';
+      await yieldToMain();
+
+      const { html, periodLabel, stats } = buildExecutiveTeamPdfHtml(st.mode, st.start, st.end, st.periodVal, true);
+
+      try {
+        if (provider === 'emailjs') {
+          const serviceId = (document.getElementById('em-ejs-service')?.value || '').trim();
+          const templateId = (document.getElementById('em-ejs-template')?.value || '').trim();
+          const publicKey = (document.getElementById('em-ejs-key')?.value || '').trim();
+          if (!serviceId || !templateId || !publicKey) {
+            throw new Error('Enter your EmailJS Service ID, Template ID, and Public Key first.');
+          }
+          saveEmailSummaryConfig({ to, cc, provider, emailjsServiceId: serviceId, emailjsTemplateId: templateId, emailjsPublicKey: publicKey });
+          if (statusEl) statusEl.textContent = 'Dispatching email via EmailJS...';
+          const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              service_id: serviceId,
+              template_id: templateId,
+              user_id: publicKey,
+              template_params: {
+                to_email: to,
+                cc_email: cc,
+                subject,
+                message: textBody,
+                html_report: html,
+                period_label: periodLabel,
+                overall_avg: `${stats.overallAvg}%`,
+                total_audits: String(stats.totalAudits)
+              }
+            })
+          });
+          if (!res.ok) throw new Error(`EmailJS responded with status ${res.status}`);
+        } else {
+          const webhookUrl = (document.getElementById('em-webhook-url')?.value || '').trim();
+          if (!webhookUrl) throw new Error('Enter your Webhook or Supabase Edge Function URL first.');
+          saveEmailSummaryConfig({ to, cc, provider, webhookUrl });
+          if (statusEl) statusEl.textContent = 'Posting HTML & Chart summary to webhook...';
+          const res = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              to,
+              cc,
+              subject,
+              textBody,
+              htmlReport: html,
+              periodLabel,
+              stats,
+              sentAt: new Date().toISOString()
+            })
+          });
+          if (!res.ok) throw new Error(`Webhook responded with status ${res.status}`);
+        }
+
+        if (statusEl) statusEl.textContent = `Sent successfully to ${to} at ${new Date().toLocaleTimeString()}!`;
+        showToast(`PDF Summary emailed successfully to ${to}!`);
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+        showToast(err.message, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     function openDownloadReportModal() {
       openModal(`
         <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-          <div class="flex items-center justify-between"><h3 class="font-bold text-slate-900 text-sm">Download Performance Summary Report</h3><button onclick="closeModal()" class="p-1"><i data-lucide="x" class="w-4 h-4"></i></button></div>
-          <p class="text-xs text-slate-500">Export separated T1 General, Wins, and Technical Team performance (including 10,000+ row datasets) as PDF or Excel (.xlsx).</p>
+          <div class="flex items-center justify-between"><h3 class="font-bold text-slate-900 text-sm">Download or Email Performance Summary</h3><button onclick="closeModal()" class="p-1"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+          <p class="text-xs text-slate-500">Export separated T1 General, Wins, and Technical Team performance (plus Cross-Role Agent Score across months) as PDF, Email, or Excel (.xlsx).</p>
           <div class="flex flex-col gap-2">
-            <button onclick="closeModal(); triggerQaDashboardPdfSummary()" class="w-full py-2.5 rounded-lg bg-rose-600 text-white text-xs font-semibold">Download Team PDF Summary</button>
-            <button onclick="generateExcelReport(); closeModal()" class="w-full py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Download Excel Workbook (.xlsx)</button>
+            <button onclick="closeModal(); triggerQaDashboardPdfSummary()" class="w-full py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold">Download Team PDF Summary (with Charts)</button>
+            <button onclick="closeModal(); openEmailPdfSummaryModal()" class="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Send Email — PDF Summary</button>
+            <button onclick="generateExcelReport(); closeModal()" class="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Download Excel Workbook (.xlsx)</button>
           </div>
         </div>`);
     }
@@ -4835,10 +5327,11 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           <div class="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h3 class="font-bold text-slate-900 text-base">Executive Team Performance &amp; Error Breakdown Reports</h3>
-              <p class="text-xs text-slate-500 mt-1">Separates T1 General, Wins, and Technical Team performance &amp; exact failed attributes across up to 10,000+ rows.</p>
+              <p class="text-xs text-slate-500 mt-1">Separates T1 General, Wins, and Technical Team performance, includes Cross-Role Agent Overall Score across months, and supports Email dispatch.</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button onclick="generateExecutiveTeamPdf('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd)" class="px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm">Download Team PDF Summary</button>
+              <button onclick="openEmailPdfSummaryModal('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd, '')" class="px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5"><i data-lucide="mail" class="w-3.5 h-3.5"></i> Email PDF Summary</button>
               <button onclick="openDownloadReportModal()" class="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm">Open Excel / Custom Exporter</button>
             </div>
           </div>

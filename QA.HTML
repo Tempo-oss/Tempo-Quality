@@ -24,9 +24,10 @@
     }
   </script>
 
-  <!-- Chart.js, SheetJS (Excel), and Lucide Icons -->
+  <!-- Chart.js, SheetJS (Excel), Supabase JS v2, and Lucide Icons -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 font-sans antialiased">
@@ -43,7 +44,7 @@
           </div>
           <div>
             <h1 class="font-bold text-white text-sm tracking-tight leading-tight">QA Ops Central</h1>
-            <p class="text-[11px] text-slate-400">Performance & Operations</p>
+            <p class="text-[11px] text-slate-400">10k Bulk &amp; Cloud Sync</p>
           </div>
         </div>
         <button onclick="toggleMobileSidebar(false)" class="lg:hidden p-1.5 text-slate-400 hover:text-white rounded-lg">
@@ -79,11 +80,18 @@
           </button>
           <div class="min-w-0">
             <h2 id="page-title" class="text-base sm:text-lg font-bold text-slate-900 truncate">Main QA Overview Dashboard</h2>
-            <p class="text-xs text-slate-500 hidden sm:block">Centralized QA Operations • Live Interconnected Workspace</p>
+            <p class="text-xs text-slate-500 hidden sm:block">Centralized QA Operations • 10,000-Row Bulk Engine &amp; Supabase Cloud</p>
           </div>
         </div>
 
-        <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <!-- Supabase Cloud Status & Quick Modal Trigger -->
+          <button id="supabase-header-btn" onclick="openSupabaseModal()" class="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors" title="Configure Supabase Cloud Sync">
+            <span id="supabase-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+            <span id="supabase-status-text" class="hidden sm:inline">Supabase: Local Mode</span>
+            <i data-lucide="database" class="w-3.5 h-3.5 text-slate-500"></i>
+          </button>
+
           <button onclick="navigateTo('tasks')" class="relative p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600" title="Compliance & Notifications">
             <i data-lucide="bell" class="w-4 h-4"></i>
             <span id="header-alert-badge" class="hidden absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">0</span>
@@ -104,11 +112,25 @@
 
   <script>
     // =========================================================================
-    // 1. CONSTANTS, EXCLUSIONS, TEAM SCHEMAS & CLEAN INITIAL STATE
+    // 1. CONSTANTS, EXCLUSIONS, HIGH-CAPACITY STORAGE (INDEXEDDB) & SUPABASE
     // =========================================================================
     const STORAGE_KEY = 'qa_ops_central_clean_v5';
+    const SUPABASE_CFG_KEY = 'qa_ops_supabase_cfg_v1';
+    const IDB_NAME = 'qa_ops_central_highcap_db';
+    const IDB_STORE = 'workspace_store';
+    const IDB_STATE_KEY = 'app_state_v6';
+
+    // Bulk processing constants (supports 10,000+ entries smoothly)
+    const MAX_BULK_ENTRIES = 10000;
+    const PARSE_CHUNK_SIZE = 1000;
+    const SUPABASE_BATCH_SIZE = 500;
+    const SUPABASE_FETCH_PAGE = 1000;
+
     const CHART_COLORS = ['#4f46e5', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#ec4899', '#14b8a6'];
     const EXCLUDED_PEOPLE = ['heba elsobky', 'mohamed halim'];
+
+    // Yield execution back to browser main thread during 10k row loops
+    const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
 
     function isExcludedPerson(val) {
       const norm = String(val || '')
@@ -267,58 +289,669 @@
       };
     }
 
-    function loadState() {
+    function normalizeLoadedState(parsed) {
       const defaults = createCleanInitialState();
+      if (!parsed || typeof parsed !== 'object') return defaults;
+      return {
+        ...defaults,
+        ...parsed,
+        config: { ...defaults.config, ...(parsed.config || {}) },
+        teamMembers: Array.isArray(parsed.teamMembers) && parsed.teamMembers.length ? parsed.teamMembers : defaults.teamMembers,
+        rawEvaluations: Array.isArray(parsed.rawEvaluations) ? parsed.rawEvaluations.filter((e) => !isExcludedEvaluation(e)) : [],
+        calibrations: Array.isArray(parsed.calibrations) ? parsed.calibrations : [],
+        teamDistribution: Array.isArray(parsed.teamDistribution) ? parsed.teamDistribution : [],
+        handledTickets: Array.isArray(parsed.handledTickets) ? parsed.handledTickets : [],
+        ataAudits: Array.isArray(parsed.ataAudits) ? parsed.ataAudits.filter((a) => !isExcludedAta(a)) : [],
+        kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
+        triads: Array.isArray(parsed.triads) ? parsed.triads : [],
+        agentGroups: Array.isArray(parsed.agentGroups) ? parsed.agentGroups : []
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // IndexedDB High-Capacity Persistence (Supports 10,000+ rows locally)
+    // -------------------------------------------------------------------------
+    function openWorkspaceIdb() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function idbLoadState() {
+      try {
+        const db = await openWorkspaceIdb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_STORE).get(IDB_STATE_KEY);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function idbSaveState(stateObj) {
+      try {
+        const db = await openWorkspaceIdb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(stateObj, IDB_STATE_KEY);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) {
+        console.warn('IndexedDB save fallback warning:', e);
+      }
+    }
+
+    async function idbClearState() {
+      try {
+        const db = await openWorkspaceIdb();
+        await new Promise((resolve) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).delete(IDB_STATE_KEY);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        });
+      } catch (e) {}
+    }
+
+    function loadLegacyLocalStorageState() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) return normalizeLoadedState(JSON.parse(raw));
+      } catch (err) {
+        console.warn('Legacy localStorage read skipped:', err);
+      }
+      return createCleanInitialState();
+    }
+
+    // =========================================================================
+    // SUPABASE CLOUD INTEGRATION ENGINE (10k Batch Upserts & Paginated Pulls)
+    // =========================================================================
+    let sbClient = null;
+    const sbStatus = {
+      connected: false,
+      syncing: false,
+      lastSyncedAt: '',
+      error: ''
+    };
+
+    function loadSupabaseConfig() {
+      try {
+        const raw = localStorage.getItem(SUPABASE_CFG_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          const merged = {
-            ...defaults,
-            ...parsed,
-            config: { ...defaults.config, ...(parsed.config || {}) },
-            teamMembers: Array.isArray(parsed.teamMembers) && parsed.teamMembers.length ? parsed.teamMembers : defaults.teamMembers,
-            rawEvaluations: Array.isArray(parsed.rawEvaluations) ? parsed.rawEvaluations.filter((e) => !isExcludedEvaluation(e)) : [],
-            calibrations: Array.isArray(parsed.calibrations) ? parsed.calibrations : [],
-            teamDistribution: Array.isArray(parsed.teamDistribution) ? parsed.teamDistribution : [],
-            handledTickets: Array.isArray(parsed.handledTickets) ? parsed.handledTickets : [],
-            ataAudits: Array.isArray(parsed.ataAudits) ? parsed.ataAudits.filter((a) => !isExcludedAta(a)) : [],
-            kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
-            triads: Array.isArray(parsed.triads) ? parsed.triads : [],
-            agentGroups: Array.isArray(parsed.agentGroups) ? parsed.agentGroups : []
+          return {
+            url: String(parsed.url || '').trim(),
+            anonKey: String(parsed.anonKey || '').trim(),
+            workspaceId: String(parsed.workspaceId || 'default').trim() || 'default',
+            autoSync: parsed.autoSync !== false
           };
-          return merged;
+        }
+      } catch (e) {}
+      return { url: '', anonKey: '', workspaceId: 'default', autoSync: true };
+    }
+
+    let sbConfig = loadSupabaseConfig();
+
+    function saveSupabaseConfig(cfg) {
+      sbConfig = {
+        url: String(cfg.url || '').trim().replace(/\/+$/, ''),
+        anonKey: String(cfg.anonKey || '').trim(),
+        workspaceId: String(cfg.workspaceId || 'default').trim() || 'default',
+        autoSync: cfg.autoSync !== false
+      };
+      try {
+        localStorage.setItem(SUPABASE_CFG_KEY, JSON.stringify(sbConfig));
+      } catch (e) {}
+      initSupabaseClient();
+    }
+
+    function initSupabaseClient() {
+      sbClient = null;
+      sbStatus.connected = false;
+      sbStatus.error = '';
+      if (sbConfig.url && sbConfig.anonKey && window.supabase?.createClient) {
+        try {
+          sbClient = window.supabase.createClient(sbConfig.url, sbConfig.anonKey, {
+            auth: { persistSession: false }
+          });
+          sbStatus.connected = true;
+        } catch (err) {
+          sbStatus.error = err.message;
+        }
+      }
+      updateSupabaseHeaderIndicator();
+      return sbClient;
+    }
+
+    function updateSupabaseHeaderIndicator() {
+      const dot = document.getElementById('supabase-status-dot');
+      const txt = document.getElementById('supabase-status-text');
+      if (!dot || !txt) return;
+      if (sbStatus.syncing) {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-500 animate-pulse';
+        txt.textContent = 'Supabase: Syncing...';
+      } else if (sbStatus.error) {
+        dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+        txt.textContent = 'Supabase: Sync Error';
+      } else if (sbStatus.connected) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        txt.textContent = sbStatus.lastSyncedAt ? `Supabase: Synced (${sbStatus.lastSyncedAt})` : 'Supabase: Connected';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        txt.textContent = 'Supabase: Local Mode';
+      }
+    }
+
+    function getSupabaseSqlSchema() {
+      return `-- Run this once in your Supabase SQL Editor to enable 10,000+ row QA Cloud Sync:
+
+create table if not exists public.qa_evaluations (
+  id text primary key,
+  workspace_id text not null default 'default',
+  sheet text not null,
+  conversation_id text,
+  agent_name text,
+  taker_name text,
+  audit_date text,
+  score numeric,
+  payload jsonb not null,
+  updated_at timestamptz default now()
+);
+
+create index if not exists idx_qa_evals_ws_sheet on public.qa_evaluations (workspace_id, sheet);
+create index if not exists idx_qa_evals_ws_date on public.qa_evaluations (workspace_id, audit_date);
+
+create table if not exists public.qa_ata_audits (
+  id text primary key,
+  workspace_id text not null default 'default',
+  audit_date text,
+  auditor_name text,
+  audited_employee text,
+  alignment_score numeric,
+  payload jsonb not null,
+  updated_at timestamptz default now()
+);
+
+create index if not exists idx_qa_ata_ws_date on public.qa_ata_audits (workspace_id, audit_date);
+
+create table if not exists public.qa_workspace_state (
+  workspace_id text primary key,
+  payload jsonb not null,
+  updated_at timestamptz default now()
+);
+
+alter table public.qa_evaluations enable row level security;
+alter table public.qa_ata_audits enable row level security;
+alter table public.qa_workspace_state enable row level security;
+
+drop policy if exists "Allow public workspace access evals" on public.qa_evaluations;
+create policy "Allow public workspace access evals" on public.qa_evaluations for all using (true) with check (true);
+
+drop policy if exists "Allow public workspace access ata" on public.qa_ata_audits;
+create policy "Allow public workspace access ata" on public.qa_ata_audits for all using (true) with check (true);
+
+drop policy if exists "Allow public workspace access state" on public.qa_workspace_state;
+create policy "Allow public workspace access state" on public.qa_workspace_state for all using (true) with check (true);`;
+    }
+
+    // Save state locally (IndexedDB + slim localStorage fallback) + optional cloud metadata push
+    function saveState(options = { syncMeta: true }) {
+      idbSaveState(appData);
+      try {
+        // Only write to localStorage if small enough; IndexedDB handles 10,000+ rows reliably
+        if ((appData.rawEvaluations?.length || 0) < 1200) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+        } else {
+          const slim = { ...appData, rawEvaluations: [], ataAudits: [] };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
         }
       } catch (err) {
-        console.warn('Storage load fallback:', err);
+        // Quota exceeded in localStorage is expected for 10k rows; IndexedDB holds full dataset
       }
-      return defaults;
+      if (options.syncMeta !== false && sbClient && sbConfig.autoSync) {
+        scheduleSupabaseMetaSync();
+      }
     }
 
-    function saveState() {
+    function scheduleSupabaseMetaSync() {
+      clearTimeout(window._sbMetaTimer);
+      window._sbMetaTimer = setTimeout(() => {
+        pushWorkspaceMetadataToSupabase(true);
+      }, 600);
+    }
+
+    async function pushWorkspaceMetadataToSupabase(silent = false) {
+      if (!sbClient) return false;
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+        sbStatus.syncing = true;
+        updateSupabaseHeaderIndicator();
+        const metaPayload = {
+          config: appData.config,
+          teamMembers: appData.teamMembers,
+          calibrations: appData.calibrations,
+          teamDistribution: appData.teamDistribution,
+          handledTickets: appData.handledTickets,
+          kpis: appData.kpis,
+          triads: appData.triads,
+          agentGroups: appData.agentGroups
+        };
+        const { error } = await sbClient
+          .from('qa_workspace_state')
+          .upsert({
+            workspace_id: sbConfig.workspaceId,
+            payload: metaPayload,
+            updated_at: new Date().toISOString()
+          }, { onConflict: 'workspace_id' });
+        if (error) throw error;
+        sbStatus.error = '';
+        sbStatus.lastSyncedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        if (!silent) showToast('Workspace metadata synced to Supabase!');
+        return true;
       } catch (err) {
-        console.warn('Storage save skipped:', err);
+        sbStatus.error = err.message || 'Sync error';
+        if (!silent) showToast('Supabase sync error: ' + sbStatus.error, 'error');
+        return false;
+      } finally {
+        sbStatus.syncing = false;
+        updateSupabaseHeaderIndicator();
       }
     }
 
-    function resetCleanWorkspace() {
+    // Batch upsert up to 10,000+ QA evaluations in chunks of 500
+    async function upsertEvaluationsToSupabase(evalsList, onProgress = null) {
+      if (!sbClient || !evalsList?.length) return { ok: true, count: 0 };
       try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch (err) {}
+        sbStatus.syncing = true;
+        updateSupabaseHeaderIndicator();
+        const ws = sbConfig.workspaceId;
+        const total = evalsList.length;
+        for (let i = 0; i < total; i += SUPABASE_BATCH_SIZE) {
+          const slice = evalsList.slice(i, i + SUPABASE_BATCH_SIZE).map((e) => ({
+            id: `${ws}::${e.id}`,
+            workspace_id: ws,
+            sheet: e.sheet || 'T1_Raw_Data',
+            conversation_id: e.conversationId || '',
+            agent_name: e.agentName || '',
+            taker_name: e.takerName || '',
+            audit_date: e.date || '',
+            score: Number(e.score || 0),
+            payload: e,
+            updated_at: new Date().toISOString()
+          }));
+          const { error } = await sbClient
+            .from('qa_evaluations')
+            .upsert(slice, { onConflict: 'id' });
+          if (error) throw error;
+          if (onProgress) onProgress(Math.min(total, i + slice.length), total);
+          await yieldToMain();
+        }
+        sbStatus.error = '';
+        sbStatus.lastSyncedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return { ok: true, count: total };
+      } catch (err) {
+        sbStatus.error = err.message || 'Batch upload failed';
+        return { ok: false, error: sbStatus.error };
+      } finally {
+        sbStatus.syncing = false;
+        updateSupabaseHeaderIndicator();
+      }
+    }
+
+    // Batch upsert ATA audits in chunks of 500
+    async function upsertAtaToSupabase(ataList, onProgress = null) {
+      if (!sbClient || !ataList?.length) return { ok: true, count: 0 };
+      try {
+        sbStatus.syncing = true;
+        updateSupabaseHeaderIndicator();
+        const ws = sbConfig.workspaceId;
+        const total = ataList.length;
+        for (let i = 0; i < total; i += SUPABASE_BATCH_SIZE) {
+          const slice = ataList.slice(i, i + SUPABASE_BATCH_SIZE).map((a) => ({
+            id: `${ws}::${a.id}`,
+            workspace_id: ws,
+            audit_date: a.auditDate || '',
+            auditor_name: a.auditorName || '',
+            audited_employee: a.auditedEmployee || '',
+            alignment_score: a.alignmentScore !== null && a.alignmentScore !== undefined ? Number(a.alignmentScore) : null,
+            payload: a,
+            updated_at: new Date().toISOString()
+          }));
+          const { error } = await sbClient
+            .from('qa_ata_audits')
+            .upsert(slice, { onConflict: 'id' });
+          if (error) throw error;
+          if (onProgress) onProgress(Math.min(total, i + slice.length), total);
+          await yieldToMain();
+        }
+        sbStatus.error = '';
+        sbStatus.lastSyncedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return { ok: true, count: total };
+      } catch (err) {
+        sbStatus.error = err.message || 'ATA batch sync failed';
+        return { ok: false, error: sbStatus.error };
+      } finally {
+        sbStatus.syncing = false;
+        updateSupabaseHeaderIndicator();
+      }
+    }
+
+    async function deleteSupabaseRecord(table, rawId) {
+      if (!sbClient || !rawId) return;
+      try {
+        await sbClient.from(table).delete().eq('id', `${sbConfig.workspaceId}::${rawId}`);
+      } catch (e) {}
+    }
+
+    async function clearSupabaseSheetEvaluations(sheetKey = null) {
+      if (!sbClient) return;
+      try {
+        let q = sbClient.from('qa_evaluations').delete().eq('workspace_id', sbConfig.workspaceId);
+        if (sheetKey) q = q.eq('sheet', sheetKey);
+        await q;
+      } catch (e) {}
+    }
+
+    // Push ENTIRE local workspace (all 10,000+ rows + metadata) to Supabase
+    async function pushAllLocalDataToSupabase(onStatus = null) {
+      if (!sbClient) {
+        showToast('Connect your Supabase URL and Anon Key first.', 'warning');
+        return false;
+      }
+      if (onStatus) onStatus('Syncing workspace settings, KPIs & calibrations...');
+      const metaOk = await pushWorkspaceMetadataToSupabase(true);
+      if (!metaOk) {
+        showToast(`Supabase error: ${sbStatus.error}. Make sure you ran the SQL Setup Script.`, 'error');
+        return false;
+      }
+      if (appData.rawEvaluations.length > 0) {
+        const resEv = await upsertEvaluationsToSupabase(appData.rawEvaluations, (done, tot) => {
+          if (onStatus) onStatus(`Uploading QA Evaluations: ${done.toLocaleString()} / ${tot.toLocaleString()}...`);
+        });
+        if (!resEv.ok) {
+          showToast('Error syncing evaluations: ' + resEv.error, 'error');
+          return false;
+        }
+      }
+      if (appData.ataAudits.length > 0) {
+        const resAta = await upsertAtaToSupabase(appData.ataAudits, (done, tot) => {
+          if (onStatus) onStatus(`Uploading ATA Audits: ${done.toLocaleString()} / ${tot.toLocaleString()}...`);
+        });
+        if (!resAta.ok) {
+          showToast('Error syncing ATA audits: ' + resAta.error, 'error');
+          return false;
+        }
+      }
+      if (onStatus) onStatus('All local data synced to Supabase!');
+      showToast(`Synced ${appData.rawEvaluations.length.toLocaleString()} evaluations & ${appData.ataAudits.length.toLocaleString()} ATA records to Supabase!`);
+      return true;
+    }
+
+    // Paginated Pull from Supabase (Fetches all 10,000+ rows across 1,000-row PostgREST pages)
+    async function pullAllDataFromSupabase(silent = false, onStatus = null) {
+      if (!sbClient) return false;
+      try {
+        sbStatus.syncing = true;
+        updateSupabaseHeaderIndicator();
+        const ws = sbConfig.workspaceId;
+
+        if (onStatus) onStatus('Fetching workspace settings, KPIs & calibrations...');
+        const { data: stateRow, error: stateErr } = await sbClient
+          .from('qa_workspace_state')
+          .select('payload')
+          .eq('workspace_id', ws)
+          .maybeSingle();
+        if (stateErr) throw stateErr;
+
+        // Paginated fetch for qa_evaluations (handles 10,000+ rows cleanly)
+        const fetchedEvals = [];
+        let from = 0;
+        while (true) {
+          if (onStatus) onStatus(`Downloading QA Evaluations (${fetchedEvals.length.toLocaleString()} loaded)...`);
+          const { data, error } = await sbClient
+            .from('qa_evaluations')
+            .select('payload')
+            .eq('workspace_id', ws)
+            .order('audit_date', { ascending: false })
+            .range(from, from + SUPABASE_FETCH_PAGE - 1);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          for (let i = 0; i < data.length; i++) {
+            if (data[i]?.payload && !isExcludedEvaluation(data[i].payload)) {
+              fetchedEvals.push(data[i].payload);
+            }
+          }
+          if (data.length < SUPABASE_FETCH_PAGE) break;
+          from += SUPABASE_FETCH_PAGE;
+          await yieldToMain();
+        }
+
+        // Paginated fetch for qa_ata_audits
+        const fetchedAta = [];
+        let ataFrom = 0;
+        while (true) {
+          if (onStatus) onStatus(`Downloading ATA Audits (${fetchedAta.length.toLocaleString()} loaded)...`);
+          const { data, error } = await sbClient
+            .from('qa_ata_audits')
+            .select('payload')
+            .eq('workspace_id', ws)
+            .order('audit_date', { ascending: false })
+            .range(ataFrom, ataFrom + SUPABASE_FETCH_PAGE - 1);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          for (let i = 0; i < data.length; i++) {
+            if (data[i]?.payload && !isExcludedAta(data[i].payload)) {
+              fetchedAta.push(data[i].payload);
+            }
+          }
+          if (data.length < SUPABASE_FETCH_PAGE) break;
+          ataFrom += SUPABASE_FETCH_PAGE;
+          await yieldToMain();
+        }
+
+        const hasCloudData = Boolean(stateRow?.payload || fetchedEvals.length || fetchedAta.length);
+        if (hasCloudData) {
+          const merged = normalizeLoadedState({
+            ...(stateRow?.payload || appData),
+            rawEvaluations: fetchedEvals,
+            ataAudits: fetchedAta
+          });
+          appData = merged;
+          saveState({ syncMeta: false });
+          renderApp();
+        }
+
+        sbStatus.error = '';
+        sbStatus.lastSyncedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        if (!silent) {
+          showToast(hasCloudData
+            ? `Loaded ${fetchedEvals.length.toLocaleString()} evaluations & ${fetchedAta.length.toLocaleString()} ATA audits from Supabase!`
+            : 'Connected to Supabase (cloud workspace is currently empty).');
+        }
+        return true;
+      } catch (err) {
+        sbStatus.error = err.message || 'Pull failed';
+        if (!silent) showToast(`Supabase pull error: ${sbStatus.error}`, 'error');
+        return false;
+      } finally {
+        sbStatus.syncing = false;
+        updateSupabaseHeaderIndicator();
+      }
+    }
+
+    function openSupabaseModal() {
+      const sql = getSupabaseSqlSchema();
+      openModal(`
+        <div class="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+          <div class="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
+                <i data-lucide="database" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Supabase Cloud Database Connection</h3>
+                <p class="text-xs text-slate-500">Two-way sync for 10,000+ QA evaluations, ATA audits, calibrations, KPIs &amp; Triads</p>
+              </div>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+
+          <div class="p-5 overflow-y-auto space-y-4 flex-1">
+            <!-- Status Banner -->
+            <div class="p-3.5 rounded-xl border ${sbStatus.connected && !sbStatus.error ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : sbStatus.error ? 'bg-rose-50 border-rose-200 text-rose-900' : 'bg-slate-50 border-slate-200 text-slate-700'} flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <strong>Status:</strong> ${sbStatus.error ? `Error — ${esc(sbStatus.error)}` : sbStatus.connected ? `Connected (${esc(sbConfig.workspaceId)}) ${sbStatus.lastSyncedAt ? '• Last synced ' + esc(sbStatus.lastSyncedAt) : ''}` : 'Local IndexedDB Mode (Not connected to Supabase yet)'}
+              </div>
+              <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-white/80 border border-slate-200">${appData.rawEvaluations.length.toLocaleString()} Evals • ${appData.ataAudits.length.toLocaleString()} ATA</span>
+            </div>
+
+            <!-- Connection Credentials -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-bold text-slate-700 mb-1">Supabase Project URL *</label>
+                <input id="sb-url-in" type="url" value="${esc(sbConfig.url)}" placeholder="https://your-project-id.supabase.co" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
+              </div>
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-bold text-slate-700 mb-1">Supabase Anon / Public API Key *</label>
+                <input id="sb-key-in" type="password" value="${esc(sbConfig.anonKey)}" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Workspace Namespace ID</label>
+                <input id="sb-ws-in" type="text" value="${esc(sbConfig.workspaceId)}" placeholder="default" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold" />
+              </div>
+              <div class="flex items-end pb-1.5">
+                <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input id="sb-autosync-in" type="checkbox" ${sbConfig.autoSync ? 'checked' : ''} class="rounded border-slate-300 text-indigo-600" />
+                  Auto-sync changes &amp; 10k bulk uploads to Supabase
+                </label>
+              </div>
+            </div>
+
+            <!-- Live Sync Progress Box -->
+            <div id="sb-sync-progress" class="hidden p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-800"></div>
+
+            <!-- Action Buttons -->
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button onclick="handleSaveAndTestSupabase()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm">Save &amp; Connect</button>
+              <button onclick="handleModalPushSupabase()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Push Local → Supabase</button>
+              <button onclick="handleModalPullSupabase()" class="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">Pull Supabase → Local</button>
+              ${sbConfig.url ? `<button onclick="disconnectSupabase()" class="px-3 py-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold ml-auto">Disconnect</button>` : ''}
+            </div>
+
+            <!-- One-Click SQL Schema Setup -->
+            <div class="pt-3 border-t border-slate-200 space-y-2">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h4 class="font-bold text-slate-900 text-xs">1-Minute Supabase Table Setup (SQL Editor)</h4>
+                  <p class="text-[11px] text-slate-500">Copy and run this SQL once in your Supabase dashboard under <strong>SQL Editor → New Query</strong>.</p>
+                </div>
+                <button onclick="copyTextToClipboard(getSupabaseSqlSchema())" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy SQL Script
+                </button>
+              </div>
+              <pre class="p-3 rounded-xl bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-44">${esc(sql)}</pre>
+            </div>
+          </div>
+        </div>`);
+    }
+
+    async function handleSaveAndTestSupabase() {
+      const url = document.getElementById('sb-url-in')?.value.trim();
+      const anonKey = document.getElementById('sb-key-in')?.value.trim();
+      const workspaceId = document.getElementById('sb-ws-in')?.value.trim() || 'default';
+      const autoSync = Boolean(document.getElementById('sb-autosync-in')?.checked);
+      if (!url || !anonKey) return showToast('Please enter both your Supabase Project URL and Anon Key.', 'warning');
+
+      saveSupabaseConfig({ url, anonKey, workspaceId, autoSync });
+      const prog = document.getElementById('sb-sync-progress');
+      if (prog) { prog.classList.remove('hidden'); prog.textContent = 'Testing connection & checking cloud workspace...'; }
+
+      const ok = await pullAllDataFromSupabase(false, (msg) => { if (prog) prog.textContent = msg; });
+      if (ok) {
+        openSupabaseModal();
+        if (uiState.activeNav === 'settings') renderSettingsView();
+      } else if (prog) {
+        prog.textContent = `Connection failed: ${sbStatus.error}. Verify your URL/Key and ensure you ran the SQL Setup Script in Supabase.`;
+      }
+    }
+
+    async function handleModalPushSupabase() {
+      const url = document.getElementById('sb-url-in')?.value.trim();
+      const anonKey = document.getElementById('sb-key-in')?.value.trim();
+      if (url && anonKey) {
+        saveSupabaseConfig({
+          url,
+          anonKey,
+          workspaceId: document.getElementById('sb-ws-in')?.value.trim() || 'default',
+          autoSync: Boolean(document.getElementById('sb-autosync-in')?.checked)
+        });
+      }
+      const prog = document.getElementById('sb-sync-progress');
+      if (prog) { prog.classList.remove('hidden'); prog.textContent = 'Starting cloud push...'; }
+      await pushAllLocalDataToSupabase((msg) => { if (prog) prog.textContent = msg; });
+      openSupabaseModal();
+    }
+
+    async function handleModalPullSupabase() {
+      const url = document.getElementById('sb-url-in')?.value.trim();
+      const anonKey = document.getElementById('sb-key-in')?.value.trim();
+      if (url && anonKey) {
+        saveSupabaseConfig({
+          url,
+          anonKey,
+          workspaceId: document.getElementById('sb-ws-in')?.value.trim() || 'default',
+          autoSync: Boolean(document.getElementById('sb-autosync-in')?.checked)
+        });
+      }
+      const prog = document.getElementById('sb-sync-progress');
+      if (prog) { prog.classList.remove('hidden'); prog.textContent = 'Pulling cloud records...'; }
+      await pullAllDataFromSupabase(false, (msg) => { if (prog) prog.textContent = msg; });
+      openSupabaseModal();
+    }
+
+    function disconnectSupabase() {
+      saveSupabaseConfig({ url: '', anonKey: '', workspaceId: 'default', autoSync: true });
+      closeModal();
+      if (uiState.activeNav === 'settings') renderSettingsView();
+      showToast('Disconnected from Supabase. Operating in local IndexedDB mode.');
+    }
+
+    async function resetCleanWorkspace(includeCloud = false) {
+      try { localStorage.removeItem(STORAGE_KEY); } catch (err) {}
+      await idbClearState();
+      if (includeCloud && sbClient) {
+        try {
+          await sbClient.from('qa_evaluations').delete().eq('workspace_id', sbConfig.workspaceId);
+          await sbClient.from('qa_ata_audits').delete().eq('workspace_id', sbConfig.workspaceId);
+          await sbClient.from('qa_workspace_state').delete().eq('workspace_id', sbConfig.workspaceId);
+        } catch (e) {}
+      }
       appData = createCleanInitialState();
       uiState.tabFilters = {};
       uiState.selectedAgents = [];
       uiState.activeGroupId = '';
       uiState.qaSearch = '';
+      saveState({ syncMeta: includeCloud });
       renderApp();
-      showToast('Workspace reset to a clean state.');
+      showToast(includeCloud ? 'Local & Supabase cloud workspace reset.' : 'Local workspace reset to a clean state.');
     }
     window.resetCleanWorkspace = resetCleanWorkspace;
 
-    let appData = loadState();
-    // UI State (Per-Tab Independent Filters)
+    let appData = loadLegacyLocalStorageState();
+
+    // UI State (Per-Tab Independent Filters + Pagination for 10k rows)
     const uiState = {
       activeNav: 'overview',
       selectedProfileId: 'fatma',
@@ -336,6 +969,9 @@
       qaMonTypeFilter: 'All',
       qaQuickToggle: 'All', // All | WithErrors | WithComments | Pass100
       qaSearch: '',
+      convModalPage: 1,
+      ataPage: 1,
+      ticketsPage: 1,
       pdfPeriodMode: 'All', // All | Month | Week | Custom | CurrentFilter
       pdfPeriodValue: '',
       pdfDateStart: '',
@@ -350,7 +986,7 @@
         ch1: 'line', ch2: 'horizontalBar', ch3: 'doughnut', ch4: 'line', ch5: 'bar',
         ch6: 'horizontalBar', ch7: 'line', ch8: 'radar', ch9: 'bar', ch10: 'bar'
       },
-      trendPeriod: 'week', // week | month | quarter | year
+      trendPeriod: 'week',
       studioAgent: '',
       ataShowForm: false,
       ataEditId: null,
@@ -476,15 +1112,12 @@
     function parseSafeDate(raw) {
       if (raw === null || raw === undefined || raw === '') return '';
       if (typeof raw === 'number' && raw > 20000 && raw < 90000) {
-        // Excel serial date
         const d = new Date(Math.round((raw - 25569) * 86400 * 1000));
         return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
       }
       const s = String(raw).trim();
-      // ISO YYYY-MM-DD
       const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
       if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
-      // MM-DD-YYYY (e.g. 11-16-2026, 9-25-2026)
       const mdyDash = s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})/);
       if (mdyDash) {
         const p1 = Number(mdyDash[1]), p2 = Number(mdyDash[2]);
@@ -492,7 +1125,6 @@
         const day = p1 > 12 ? p1 : p2;
         if (mon >= 1 && mon <= 12) return `${mdyDash[3]}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       }
-      // DD/MM/YYYY
       const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
       if (dmy) {
         const p1 = Number(dmy[1]), p2 = Number(dmy[2]);
@@ -514,12 +1146,6 @@
       return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
     }
 
-    function getQuarter(dateStr) {
-      if (!dateStr) return 'Q4';
-      const m = Number(dateStr.slice(5, 7)) || 1;
-      return `Q${Math.ceil(m / 3)}`;
-    }
-
     function nameFromEmail(email) {
       if (!email || !email.includes('@')) return '';
       return email.split('@')[0].split(/[._-]+/).filter(Boolean).map((p) => p[0].toUpperCase() + p.slice(1)).join(' ');
@@ -539,7 +1165,6 @@
       return Boolean(c && c !== 'na' && c !== 'n/a' && c !== '-' && c !== '\\' && c !== '#name?' && c !== 'none');
     }
 
-    // Separate Failed Attributes (marked No) vs Attributes with Comments (passed/note only)
     function getFailedAttrs(ev) {
       if (Array.isArray(ev.failedAttributes)) {
         return ev.failedAttributes.filter((a) => a.status === 'No' || a.isFailed !== false);
@@ -581,7 +1206,7 @@
       root.className = `fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl text-white text-xs font-semibold shadow-xl flex items-center gap-2 ${bg}`;
       root.innerHTML = `<span>${esc(msg)}</span>`;
       clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => { root.classList.add('hidden'); }, 3500);
+      window._toastTimer = setTimeout(() => { root.classList.add('hidden'); }, 4000);
     }
 
     function openModal(html) {
@@ -641,7 +1266,6 @@
       URL.revokeObjectURL(url);
     }
 
-    // Inline Chart.js plugin to draw percentage labels above MTD bars
     const barValueLabelPlugin = {
       id: 'barValueLabelPlugin',
       afterDatasetsDraw(chart) {
@@ -670,7 +1294,6 @@
       }
     };
 
-    // Exact ATA Automated Alignment Scoring Methodology
     function calculateAtaAlignment(numAttributes, errorType) {
       const n = Number(numAttributes);
       if (!n || !errorType) return { score: null, flagged: false, label: 'Pending Input' };
@@ -691,34 +1314,51 @@
       return Math.round((a / t) * 1000) / 10;
     }
 
-    // Quote-safe CSV / TSV / Semicolon parser (handles multi-line quoted comments cleanly)
+    // High-speed quote-safe CSV / TSV / Semicolon parser (optimized for 10,000+ rows)
     function parseDelimitedText(text) {
       const clean = String(text || '').replace(/^\uFEFF/, '');
       if (!clean.trim()) return [];
-      const firstLine = clean.split(/\r?\n/)[0] || '';
+      const nlIdx = clean.indexOf('\n');
+      const firstLine = nlIdx >= 0 ? clean.slice(0, nlIdx) : clean;
       const tabCnt = (firstLine.match(/\t/g) || []).length;
       const semiCnt = (firstLine.match(/;/g) || []).length;
       const commaCnt = (firstLine.match(/,/g) || []).length;
       const delim = tabCnt >= commaCnt && tabCnt >= semiCnt && tabCnt > 0 ? '\t' : (semiCnt > commaCnt ? ';' : ',');
 
       const rows = [];
-      let row = [], cell = '', inQuotes = false;
-      for (let i = 0; i < clean.length; i++) {
-        const ch = clean[i], next = clean[i + 1];
+      let row = [], cellChars = [], inQuotes = false;
+      const len = clean.length;
+      for (let i = 0; i < len; i++) {
+        const ch = clean[i];
         if (inQuotes) {
-          if (ch === '"' && next === '"') { cell += '"'; i++; }
-          else if (ch === '"') { inQuotes = false; }
-          else { cell += ch; }
+          if (ch === '"') {
+            if (clean[i + 1] === '"') { cellChars.push('"'); i++; }
+            else { inQuotes = false; }
+          } else {
+            cellChars.push(ch);
+          }
         } else {
-          if (ch === '"') { inQuotes = true; }
-          else if (ch === delim) { row.push(cell); cell = ''; }
-          else if (ch === '\r' && next === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; i++; }
-          else if (ch === '\n' || ch === '\r') { row.push(cell); rows.push(row); row = []; cell = ''; }
-          else { cell += ch; }
+          if (ch === '"') {
+            inQuotes = true;
+          } else if (ch === delim) {
+            row.push(cellChars.join(''));
+            cellChars = [];
+          } else if (ch === '\r' || ch === '\n') {
+            if (ch === '\r' && clean[i + 1] === '\n') i++;
+            row.push(cellChars.join(''));
+            cellChars = [];
+            if (row.some((c) => c.trim() !== '')) rows.push(row);
+            row = [];
+          } else {
+            cellChars.push(ch);
+          }
         }
       }
-      if (cell.length > 0 || row.length > 0) { row.push(cell); rows.push(row); }
-      return rows.filter((r) => r.some((c) => String(c || '').trim() !== ''));
+      if (cellChars.length > 0 || row.length > 0) {
+        row.push(cellChars.join(''));
+        if (row.some((c) => c.trim() !== '')) rows.push(row);
+      }
+      return rows;
     }
 
     // =========================================================================
@@ -728,7 +1368,7 @@
       const sb = document.getElementById('sidebar');
       const ov = document.getElementById('mobile-overlay');
       if (!sb || !ov) return;
-      if (show) { sb.classList.remove('-translate-x-full'); ov.classList.remove('hidden'); }
+      if (show) { sb.classList.remove('-translate-x-full'); ov.classList.add('hidden'); ov.classList.remove('hidden'); }
       else { sb.classList.add('-translate-x-full'); ov.classList.add('hidden'); }
     }
 
@@ -762,7 +1402,7 @@
         profiles: 'Individual Performance Profiles (360°)',
         reports: 'Reports & Executive PDF/Excel Exports',
         tasks: 'Tasks & Automated Compliance',
-        settings: 'Settings & Administration'
+        settings: 'Settings, Bulk Storage & Supabase Admin'
       };
       return titles[uiState.activeNav] || 'QA Ops Central';
     }
@@ -839,6 +1479,7 @@
       if (roleLbl) roleLbl.textContent = `${appData.config.currentUserRole} Mode`;
       if (roleAv) roleAv.textContent = appData.config.currentUserRole === 'Admin' ? 'AD' : 'QA';
       if (wkLbl) wkLbl.textContent = appData.config.currentWeek;
+      updateSupabaseHeaderIndicator();
 
       const link = (id, icon, label, badge = 0) => `
         <button onclick="navigateTo('${id}')" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors text-left ${uiState.activeNav === id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
@@ -864,7 +1505,7 @@
         ${grp('Operations')}
         ${link('reports', 'file-text', 'Reports & Exports')}
         ${link('tasks', 'bell', 'Tasks & Compliance', highCnt)}
-        ${link('settings', 'settings', 'Settings & Admin')}
+        ${link('settings', 'settings', 'Settings & Supabase')}
       `;
     }
 
@@ -924,10 +1565,10 @@
 
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
           ${kpiTile('Average QA Score', avgScore !== null ? avgScore + '%' : '—', `Target: ${target}%`, (avgScore ?? 0) >= target ? 'text-emerald-600' : 'text-amber-600')}
-          ${kpiTile('Total Audits Completed', totalAudits, 'Filtered evaluations', 'text-indigo-600')}
-          ${kpiTile('Total Errors Identified', totalFailed, 'Failed attributes (No)', 'text-rose-600')}
+          ${kpiTile('Total Audits Completed', totalAudits.toLocaleString(), 'Filtered evaluations', 'text-indigo-600')}
+          ${kpiTile('Total Errors Identified', totalFailed.toLocaleString(), 'Failed attributes (No)', 'text-rose-600')}
           ${kpiTile('Error Rate', errRate + '%', 'Errors / opportunities', errRate <= 5 ? 'text-emerald-600' : 'text-rose-600')}
-          ${kpiTile('Critical Error Rate', critRate + '%', `${critAudits} zero-score audits`, critRate === 0 ? 'text-emerald-600' : 'text-rose-600')}
+          ${kpiTile('Critical Error Rate', critRate + '%', `${critAudits.toLocaleString()} zero-score audits`, critRate === 0 ? 'text-emerald-600' : 'text-rose-600')}
           ${kpiTile('Calibration Alignment', calAvg !== null ? calAvg + '%' : '—', `${cals.length} sessions logged`, (calAvg ?? 0) >= 90 ? 'text-emerald-600' : 'text-amber-600')}
           ${kpiTile('ATA Target Achievement', ataAch + '%', `${curAta}/${appData.config.weeklyAuditTarget} this week`, ataAch >= 100 ? 'text-emerald-600' : 'text-amber-600')}
           ${kpiTile('Agents Meeting Target', `${agentsMeeting} / ${agentEntries.length}`, `Scoring ≥ ${target}%`, 'text-indigo-600')}
@@ -936,9 +1577,12 @@
         ${totalAudits === 0 ? `
           <div class="bg-white rounded-2xl border-2 border-dashed border-slate-200 p-10 text-center space-y-3">
             <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto"><i data-lucide="upload-cloud" class="w-6 h-6"></i></div>
-            <h3 class="font-bold text-slate-900">Clean Workspace Ready for Your Audit Data</h3>
-            <p class="text-xs text-slate-500 max-w-md mx-auto">Upload your T1 General, Wins, or Technical Team spreadsheets in the QA Dashboard to populate all KPIs, charts, and PDF summaries automatically.</p>
-            <button onclick="navigateTo('qa-dashboard'); setTimeout(openQaUploadModal, 80)" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Upload Raw Audit Data</button>
+            <h3 class="font-bold text-slate-900">High-Capacity Workspace Ready (Up to 10,000+ Entries at Once)</h3>
+            <p class="text-xs text-slate-500 max-w-lg mx-auto">Upload up to 10,000 T1 General, Wins, or Technical Team rows in a single batch or connect your Supabase database for automatic cloud persistence.</p>
+            <div class="flex flex-wrap justify-center gap-2 pt-1">
+              <button onclick="navigateTo('qa-dashboard'); setTimeout(openQaUploadModal, 80)" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Bulk Upload Raw Data (10k Max)</button>
+              <button onclick="openSupabaseModal()" class="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">Connect Supabase Cloud</button>
+            </div>
           </div>
         ` : `
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -956,7 +1600,7 @@
       if (totalAudits > 0) {
         const teamStats = Object.entries(TEAM_SCHEMAS).map(([k, v]) => {
           const rows = evals.filter((e) => e.sheet === k);
-          return { label: `${v.label} (${rows.length})`, avg: rows.length ? Math.round((rows.reduce((s, r) => s + r.score, 0) / rows.length) * 10) / 10 : 0 };
+          return { label: `${v.label} (${rows.length.toLocaleString()})`, avg: rows.length ? Math.round((rows.reduce((s, r) => s + r.score, 0) / rows.length) * 10) / 10 : 0 };
         });
         makeChart('ov-team', {
           type: 'bar', plugins: [barValueLabelPlugin],
@@ -978,6 +1622,7 @@
     // 5. QA DASHBOARD (MTD, WoW, Wins Retention, 14 Charts, Pop-Up Search, PDF)
     // =========================================================================
     function getFilteredQaEvals() {
+      const q = uiState.qaSearch.trim().toLowerCase();
       return appData.rawEvaluations.filter((e) => {
         if (isExcludedEvaluation(e)) return false;
         if (uiState.qaDataset !== 'Combined' && e.sheet !== uiState.qaDataset) return false;
@@ -998,8 +1643,7 @@
         if (uiState.qaDateMode === 'Day' && uiState.qaDateValue && e.date !== uiState.qaDateValue) return false;
         if (uiState.qaDateMode === 'Custom' && !matchesDateRange(e.date, uiState.qaDateStart, uiState.qaDateEnd)) return false;
 
-        if (uiState.qaSearch.trim()) {
-          const q = uiState.qaSearch.toLowerCase();
+        if (q) {
           const hay = [
             e.id, e.conversationId, e.agentName, e.takerName, e.topic, e.channel,
             ...getFailedAttrs(e).map((a) => `${a.label} ${a.comment}`),
@@ -1048,11 +1692,11 @@
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 class="font-bold text-slate-900 text-sm">QA Error Tracking, MTD &amp; Analytics Workspace</h3>
-              <p class="text-xs text-slate-500">Showing <strong>${totalEval}</strong> of <strong>${allClean.length}</strong> total audits • Failed Attributes &amp; Attributes with Comments kept strictly separated</p>
+              <p class="text-xs text-slate-500">Showing <strong>${totalEval.toLocaleString()}</strong> of <strong>${allClean.length.toLocaleString()}</strong> total audits • Up to 10,000 rows per upload</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button onclick="openQaUploadModal()" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
-                <i data-lucide="upload" class="w-3.5 h-3.5"></i> Upload Raw Data
+                <i data-lucide="upload" class="w-3.5 h-3.5"></i> Bulk Upload (Up to 10k)
               </button>
               <button onclick="openLogEvalModal()" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700">+ Log Evaluation</button>
               <button onclick="copyFilteredAttrComments()" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700">Copy Comments</button>
@@ -1102,7 +1746,7 @@
                 <p class="text-[11px] font-bold uppercase ${active ? 'text-indigo-200' : 'text-slate-400'}">${lbl}</p>
                 <div class="flex items-baseline justify-between mt-1">
                   <span class="text-xl font-extrabold">${st.avg}%</span>
-                  <span class="text-[11px] font-semibold ${active ? 'text-indigo-100' : 'text-slate-500'}">${st.cnt} audits</span>
+                  <span class="text-[11px] font-semibold ${active ? 'text-indigo-100' : 'text-slate-500'}">${st.cnt.toLocaleString()} audits</span>
                 </div>
               </button>`;
           }).join('')}
@@ -1141,13 +1785,13 @@
           ${!uiState.mtdCollapsed ? `<div class="p-4 h-64 relative"><canvas id="ch-mtd-team"></canvas></div>` : ''}
         </div>
 
-        <!-- 5 Top KPI Cards + Top 5 Failed Attributes -->
+        <!-- 5 Top KPI Cards -->
         <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
-          ${kpiTile('Total Evaluated', totalEval, 'Filtered audits', 'text-indigo-600')}
-          ${kpiTile('Failed Attributes (No)', totalFailed, 'Marked No only', 'text-rose-600')}
-          ${kpiTile('Attributes w/ Comments', totalCommented, 'Coaching notes only', 'text-sky-600')}
+          ${kpiTile('Total Evaluated', totalEval.toLocaleString(), 'Filtered audits', 'text-indigo-600')}
+          ${kpiTile('Failed Attributes (No)', totalFailed.toLocaleString(), 'Marked No only', 'text-rose-600')}
+          ${kpiTile('Attributes w/ Comments', totalCommented.toLocaleString(), 'Coaching notes only', 'text-sky-600')}
           ${kpiTile('Average QA Score', avgScore !== null ? avgScore + '%' : '—', `Target: ${target}%`, (avgScore ?? 0) >= target ? 'text-emerald-600' : 'text-amber-600')}
-          ${kpiTile('100% Pass Rate', pass100 + '%', `${filtered.filter((e) => e.score >= 100).length} perfect audits`, 'text-emerald-600')}
+          ${kpiTile('100% Pass Rate', pass100 + '%', `${filtered.filter((e) => e.score >= 100).length.toLocaleString()} perfect audits`, 'text-emerald-600')}
         </div>
 
         <!-- Top 5 Ranked Attributes Card -->
@@ -1155,22 +1799,22 @@
           <div class="flex items-center justify-between mb-3">
             <div>
               <h4 class="font-bold text-slate-900 text-sm">Top 5 ${uiState.qaDataScope === 'commented' ? 'Commented' : uiState.qaDataScope === 'both' ? 'Failed & Commented' : 'Failed'} Attributes</h4>
-              <p class="text-[11px] text-slate-500">Click any attribute to inspect its conversations in a pop-up</p>
+              <p class="text-[11px] text-slate-500">Click any attribute to inspect its conversations in a paginated pop-up</p>
             </div>
-            <span class="text-xs font-bold text-slate-500">${totalScopedCount} total occurrences</span>
+            <span class="text-xs font-bold text-slate-500">${totalScopedCount.toLocaleString()} total occurrences</span>
           </div>
           ${top5Attrs.length === 0 ? `<p class="text-xs text-slate-400">No attribute entries in current filter.</p>` : `
             <div class="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
               ${top5Attrs.map(([lbl, cnt], idx) => {
                 const share = totalScopedCount ? Math.round((cnt / totalScopedCount) * 1000) / 10 : 0;
                 return `
-                  <button onclick="uiState.qaAttrFilter='${esc(lbl).replace(/'/g, "\\'")}'; openQaConversationsModal()" class="text-left p-3 rounded-xl border ${idx === 0 ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-slate-50/50'} hover:border-indigo-400 transition-all">
+                  <button onclick="uiState.qaAttrFilter='${esc(lbl).replace(/'/g, "\\'")}'; uiState.convModalPage=1; openQaConversationsModal(1)" class="text-left p-3 rounded-xl border ${idx === 0 ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-slate-50/50'} hover:border-indigo-400 transition-all">
                     <div class="flex items-center justify-between">
                       <span class="text-[10px] font-extrabold ${idx===0 ? 'text-rose-600' : 'text-slate-400'}">#${idx + 1} ${idx === 0 ? '• PRIORITY' : ''}</span>
                       <span class="text-[11px] font-bold text-slate-600">${share}%</span>
                     </div>
                     <p class="text-xs font-bold text-slate-900 mt-1 truncate" title="${esc(lbl)}">${esc(lbl)}</p>
-                    <p class="text-[11px] text-slate-500 mt-0.5">${cnt} occurrences</p>
+                    <p class="text-[11px] text-slate-500 mt-0.5">${cnt.toLocaleString()} occurrences</p>
                   </button>`;
               }).join('')}
             </div>`}
@@ -1179,14 +1823,12 @@
         <!-- Advanced Filter Toolbar + Search Pop-Up Button -->
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div class="flex flex-wrap items-center gap-2">
-            <!-- Data Scope Control -->
             <select onchange="uiState.qaDataScope=this.value; renderQaDashboard()" class="text-xs border border-indigo-200 bg-indigo-50 text-indigo-800 rounded-lg px-2.5 py-1.5 font-bold">
               <option value="failed" ${uiState.qaDataScope==='failed'?'selected':''}>Show: Failed Attributes Only (No)</option>
               <option value="commented" ${uiState.qaDataScope==='commented'?'selected':''}>Show: Attributes w/ Comments Only</option>
               <option value="both" ${uiState.qaDataScope==='both'?'selected':''}>Show: Both (Separated)</option>
             </select>
 
-            <!-- Date Mode -->
             <select onchange="uiState.qaDateMode=this.value; uiState.qaDateValue=''; renderQaDashboard()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-semibold">
               <option value="All" ${uiState.qaDateMode==='All'?'selected':''}>Date: All</option>
               <option value="Month" ${uiState.qaDateMode==='Month'?'selected':''}>Date: Month</option>
@@ -1219,14 +1861,12 @@
               ${allMonTypes.map((m) => `<option value="${esc(m)}" ${uiState.qaMonTypeFilter===m?'selected':''}>${esc(m)}</option>`).join('')}
             </select>
 
-            <!-- Search Bar + Pop-Up Trigger -->
             <div class="flex items-center gap-1.5 ml-auto">
-              <input type="text" value="${esc(uiState.qaSearch)}" oninput="uiState.qaSearch=this.value" onkeydown="if(event.key==='Enter'){openQaConversationsModal()}" placeholder="Search ID, agent, comment..." class="text-xs border border-slate-300 rounded-lg px-3 py-1.5 w-48" />
-              <button onclick="openQaConversationsModal()" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-indigo-600 text-white text-xs font-semibold">Pop Up (${totalEval})</button>
+              <input type="text" value="${esc(uiState.qaSearch)}" oninput="uiState.qaSearch=this.value" onkeydown="if(event.key==='Enter'){uiState.convModalPage=1; openQaConversationsModal(1)}" placeholder="Search ID, agent, comment..." class="text-xs border border-slate-300 rounded-lg px-3 py-1.5 w-48" />
+              <button onclick="uiState.convModalPage=1; openQaConversationsModal(1)" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-indigo-600 text-white text-xs font-semibold">Pop Up (${totalEval.toLocaleString()})</button>
             </div>
           </div>
 
-          <!-- Multi-Select Agents & Quick Toggles -->
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <div class="flex flex-wrap items-center gap-1.5">
               ${[['All', 'All Audits'], ['WithErrors', 'With Errors'], ['WithComments', 'With Comments'], ['Pass100', '100% Score']].map(([k, lbl]) => `
@@ -1381,7 +2021,7 @@
       }
 
       if (uiState.qaSubTab === 'wow') {
-        const weeks = Array.from(new Set(filtered.map((e) => getIsoWeek(e.date)))).sort();
+        const weeks = Array.from(new Set(filtered.map((e) => getIsoWeek(e.date)))).sort().slice(-16);
         const agents = Array.from(new Set(filtered.map((e) => e.agentName))).sort();
         return `
           <div class="space-y-4">
@@ -1417,9 +2057,9 @@
         return `
           <div class="space-y-4">
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              ${kpiTile('Overall Wins Retention Score', retPct !== null ? retPct + '%' : '—', `${retYes} retained / ${winsRows.length} interactions`, 'text-emerald-600')}
-              ${kpiTile('Tracked Wins Interactions', winsRows.length, 'With Yes/No retention flag', 'text-indigo-600')}
-              ${kpiTile('Not Retained', winsRows.length - retYes, 'Opportunities for retention coaching', 'text-rose-600')}
+              ${kpiTile('Overall Wins Retention Score', retPct !== null ? retPct + '%' : '—', `${retYes.toLocaleString()} retained / ${winsRows.length.toLocaleString()} interactions`, 'text-emerald-600')}
+              ${kpiTile('Tracked Wins Interactions', winsRows.length.toLocaleString(), 'With Yes/No retention flag', 'text-indigo-600')}
+              ${kpiTile('Not Retained', (winsRows.length - retYes).toLocaleString(), 'Opportunities for retention coaching', 'text-rose-600')}
             </div>
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm"><h4 class="font-bold text-sm mb-2">Wins Agent Retention Comparison</h4><div class="h-60 relative"><canvas id="ch-wins-ret-ag"></canvas></div></div>
@@ -1442,26 +2082,29 @@
           ? `<div class="bg-white rounded-xl border border-slate-200 p-8 text-center text-xs text-slate-400">No coaching comments found for the current scope.</div>`
           : `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${entries.map(([lbl, items]) => `
               <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2.5">
-                <div class="flex items-center justify-between"><h4 class="font-bold text-slate-900 text-xs">${esc(lbl)}</h4><span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${items.length} notes</span></div>
+                <div class="flex items-center justify-between">
+                  <h4 class="font-bold text-slate-900 text-xs">${esc(lbl)}</h4>
+                  <span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${items.length.toLocaleString()} notes</span>
+                </div>
                 <div class="space-y-2 max-h-60 overflow-y-auto pr-1">
-                  ${items.map((it) => `
+                  ${items.slice(0, 60).map((it) => `
                     <div class="p-2.5 rounded-lg border text-xs ${it.isFailed ? 'bg-rose-50/50 border-rose-200' : 'bg-sky-50/50 border-sky-200'}">
                       <div class="flex justify-between text-[10px] font-bold mb-1"><span>${esc(it.agent)} • ${esc(it.date)}</span><span class="${it.isFailed ? 'text-rose-600' : 'text-sky-700'}">${it.isFailed ? 'Failed (No)' : 'Comment Only'}</span></div>
                       <p class="text-slate-700 leading-relaxed">${esc(it.comment)}</p>
                     </div>`).join('')}
+                  ${items.length > 60 ? `<p class="text-[11px] text-center text-slate-400 pt-1">Showing latest 60 of ${items.length.toLocaleString()} notes — use Pop Up to browse all pages.</p>` : ''}
                 </div>
               </div>`).join('')}</div>`;
       }
 
-      // Data Quality & Validation
       const missingUrl = filtered.filter((e) => !isValidHttpUrl(e.url)).length;
       const missingDate = filtered.filter((e) => !e.date).length;
       const noCommentFail = filtered.reduce((s, e) => s + getFailedAttrs(e).filter((a) => !a.comment).length, 0);
       return `
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          ${kpiTile('Missing / Invalid URLs', missingUrl, 'Out of filtered audits', missingUrl === 0 ? 'text-emerald-600' : 'text-amber-600')}
-          ${kpiTile('Missing Audit Dates', missingDate, 'Date parsing check', missingDate === 0 ? 'text-emerald-600' : 'text-amber-600')}
-          ${kpiTile('Failed Attrs Without Comment', noCommentFail, 'Quality feedback completeness', noCommentFail === 0 ? 'text-emerald-600' : 'text-rose-600')}
+          ${kpiTile('Missing / Invalid URLs', missingUrl.toLocaleString(), 'Out of filtered audits', missingUrl === 0 ? 'text-emerald-600' : 'text-amber-600')}
+          ${kpiTile('Missing Audit Dates', missingDate.toLocaleString(), 'Date parsing check', missingDate === 0 ? 'text-emerald-600' : 'text-amber-600')}
+          ${kpiTile('Failed Attrs Without Comment', noCommentFail.toLocaleString(), 'Quality feedback completeness', noCommentFail === 0 ? 'text-emerald-600' : 'text-rose-600')}
         </div>`;
     }
 
@@ -1487,7 +2130,7 @@
 
         const tStats = Object.entries(TEAM_SCHEMAS).map(([k, v]) => {
           const rs = filtered.filter((e) => e.sheet === k);
-          return { label: `${v.label} (${rs.length})`, avg: rs.length ? Math.round((rs.reduce((s, r) => s + r.score, 0) / rs.length) * 10) / 10 : 0 };
+          return { label: `${v.label} (${rs.length.toLocaleString()})`, avg: rs.length ? Math.round((rs.reduce((s, r) => s + r.score, 0) / rs.length) * 10) / 10 : 0 };
         }).sort((a, b) => b.avg - a.avg);
         makeChart('ch-2', {
           type: uiState.chartTypes.ch2 === 'line' ? 'line' : 'bar',
@@ -1496,7 +2139,6 @@
           options: { indexAxis: uiState.chartTypes.ch2 === 'horizontalBar' ? 'y' : 'x', responsive: true, maintainAspectRatio: false, scales: uiState.chartTypes.ch2 === 'horizontalBar' ? { x: { min: 0, max: 112 } } : { y: { min: 0, max: 112 } } }
         });
 
-        // Chart 3: Exact Attribute Names
         const attrMap = {};
         filtered.forEach((e) => getScopedAttrs(e).forEach((a) => { attrMap[a.label] = (attrMap[a.label] || 0) + 1; }));
         const sortedA = Object.entries(attrMap).sort((a, b) => b[1] - a[1]).slice(0, 10);
@@ -1507,7 +2149,6 @@
           options: { indexAxis: uiState.chartTypes.ch3 === 'horizontalBar' ? 'y' : 'x', responsive: true, maintainAspectRatio: false }
         });
 
-        // Chart 4: Error Trend by Exact Attribute Name
         const topAttrNames = sortedA.slice(0, 6).map((x) => x[0]);
         makeChart('ch-4', {
           type: uiState.chartTypes.ch4 === 'bar' ? 'bar' : 'line',
@@ -1524,7 +2165,6 @@
           options: { responsive: true, maintainAspectRatio: false }
         });
 
-        // Chart 5: Auditor Average Team Score & Audit Count
         const byAud = {};
         filtered.forEach((e) => {
           const aud = e.takerName || 'Unspecified';
@@ -1550,7 +2190,7 @@
           byAg[e.agentName].sum += e.score; byAg[e.agentName].cnt++; byAg[e.agentName].errs += getFailedAttrs(e).length;
         });
         const ranked = Object.entries(byAg).map(([n, v]) => ({ name: n, avg: Math.round((v.sum / v.cnt) * 10) / 10, cnt: v.cnt, errs: v.errs })).sort((a, b) => b.avg - a.avg);
-        const teamAvg = filtered.length ? Math.round((filtered.reduce((s, e) => s + e.score, 0) / filtered.length) * 10) / 10 : 0;
+        const teamAvg = filtered.length ? Math.round((filtered.reduce((s, e) => s + rScore(e), 0) / filtered.length) * 10) / 10 : 0;
         const spot = uiState.studioAgent && byAg[uiState.studioAgent] ? uiState.studioAgent : (ranked[0]?.name || '');
 
         makeChart('ch-6', {
@@ -1608,7 +2248,6 @@
           options: { responsive: true, maintainAspectRatio: false }
         });
       } else {
-        // Insights 11-14
         const attrMap = {};
         filtered.forEach((e) => getScopedAttrs(e).forEach((a) => { attrMap[a.label] = (attrMap[a.label] || 0) + 1; }));
         const sortedA = Object.entries(attrMap).sort((a, b) => b[1] - a[1]).slice(0, 10);
@@ -1668,6 +2307,8 @@
       }
     }
 
+    function rScore(e) { return Number(e?.score || 0); }
+
     function renderWowChart(filtered) {
       const weeks = Array.from(new Set(filtered.map((e) => getIsoWeek(e.date)))).sort();
       makeChart('ch-wow', {
@@ -1712,23 +2353,29 @@
       });
     }
 
-    // Pop-Up Conversations Modal
-    function openQaConversationsModal() {
+    // Paginated Pop-Up Conversations Modal (Browses all 10,000+ conversations smoothly)
+    function openQaConversationsModal(page = uiState.convModalPage || 1) {
       const list = getFilteredQaEvals();
+      const pageSize = 50;
+      const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+      const curPage = Math.min(Math.max(1, page), totalPages);
+      uiState.convModalPage = curPage;
+      const slice = list.slice((curPage - 1) * pageSize, curPage * pageSize);
+
       openModal(`
         <div class="bg-white rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
           <div class="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
             <div>
-              <h3 class="font-bold text-slate-900 text-sm">Filtered Conversations (${list.length})</h3>
-              <p class="text-[11px] text-slate-500">Failed attributes (red) and coaching comments (blue) are displayed separately</p>
+              <h3 class="font-bold text-slate-900 text-sm">Filtered Conversations (${list.length.toLocaleString()})</h3>
+              <p class="text-[11px] text-slate-500">Page ${curPage} of ${totalPages} • Failed attributes (red) &amp; coaching comments (blue)</p>
             </div>
             <div class="flex items-center gap-2">
-              <input type="text" value="${esc(uiState.qaSearch)}" oninput="uiState.qaSearch=this.value; openQaConversationsModal()" placeholder="Refine search..." class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white w-44" />
+              <input type="text" value="${esc(uiState.qaSearch)}" oninput="uiState.qaSearch=this.value; openQaConversationsModal(1)" placeholder="Refine search..." class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white w-44" />
               <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
             </div>
           </div>
           <div class="p-4 overflow-y-auto space-y-3 flex-1">
-            ${list.length === 0 ? `<p class="text-center text-xs text-slate-400 py-8">No conversations match your current filters.</p>` : list.slice(0, 60).map((e) => {
+            ${slice.length === 0 ? `<p class="text-center text-xs text-slate-400 py-8">No conversations match your current filters.</p>` : slice.map((e) => {
               const fails = getFailedAttrs(e);
               const comms = getCommentedAttrs(e);
               return `
@@ -1766,6 +2413,12 @@
                 </div>`;
             }).join('')}
           </div>
+          ${totalPages > 1 ? `
+            <div class="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+              <button onclick="openQaConversationsModal(${curPage - 1})" ${curPage <= 1 ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40">← Prev 50</button>
+              <span class="font-bold text-slate-600">Page ${curPage} of ${totalPages} (${list.length.toLocaleString()} audits)</span>
+              <button onclick="openQaConversationsModal(${curPage + 1})" ${curPage >= totalPages ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40">Next 50 →</button>
+            </div>` : ''}
         </div>`);
     }
 
@@ -1786,12 +2439,13 @@
         </div>`);
     }
 
-    function saveAttrComment(evalId, bucket, idx) {
+    async function saveAttrComment(evalId, bucket, idx) {
       const ev = appData.rawEvaluations.find((x) => x.id === evalId);
       if (!ev) return;
       const arr = bucket === 'commented' ? ev.commentedAttributes : ev.failedAttributes;
       if (arr?.[idx]) arr[idx].comment = document.getElementById('edit-attr-txt').value.trim();
       saveState();
+      if (sbClient && sbConfig.autoSync) upsertEvaluationsToSupabase([ev]);
       openQaConversationsModal();
       showToast('Attribute comment updated!');
     }
@@ -1799,6 +2453,7 @@
     function deleteQaEval(evalId) {
       appData.rawEvaluations = appData.rawEvaluations.filter((e) => e.id !== evalId);
       saveState();
+      if (sbClient && sbConfig.autoSync) deleteSupabaseRecord('qa_evaluations', evalId);
       openQaConversationsModal();
       renderQaDashboard();
       showToast('Evaluation deleted.');
@@ -1816,14 +2471,19 @@
       copyTextToClipboard(lines.join('\n'));
     }
 
-    // Raw Data Upload Modal (Excel .xlsx/.xls + CSV/TSV Paste for T1, Wins, Technical)
+    // =========================================================================
+    // 10,000-ENTRY ASYNC BULK UPLOAD ENGINE (QA Raw Data)
+    // =========================================================================
     function openQaUploadModal() {
       openModal(`
         <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4">
           <div class="flex items-center justify-between">
             <div>
-              <h3 class="font-bold text-slate-900 text-base">Upload Raw Audit Data (Excel / CSV / Paste)</h3>
-              <p class="text-xs text-slate-500">Auto-detects T1 General, Wins, and Technical Team schemas</p>
+              <div class="flex items-center gap-2">
+                <h3 class="font-bold text-slate-900 text-base">Bulk Upload Raw Audit Data</h3>
+                <span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-extrabold">UP TO 10,000 ENTRIES</span>
+              </div>
+              <p class="text-xs text-slate-500">Chunked non-blocking ingestion for T1 General, Wins, and Technical Team + auto Supabase batch sync</p>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
@@ -1841,35 +2501,69 @@
               <label class="block text-xs font-semibold text-slate-600 mb-1">Import Mode</label>
               <select id="qa-up-mode" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">
                 <option value="append">Append &amp; Merge with Existing</option>
+                <option value="dedupe">Merge &amp; Deduplicate by Conversation ID</option>
                 <option value="replace">Replace Existing Team Data</option>
               </select>
             </div>
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Upload Excel (.xlsx / .xls) or CSV File</label>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Upload Excel (.xlsx / .xls) or CSV / TSV File (Up to 10,000 rows)</label>
             <input id="qa-up-file" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" class="w-full text-xs border border-slate-300 rounded-lg p-2 bg-slate-50" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Or Paste Raw Rows (with Header Row)</label>
-            <textarea id="qa-up-paste" rows="5" placeholder="Paste your raw T1, Wins, or Technical audit rows here..." class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono"></textarea>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Or Paste Raw Rows (with Header Row — up to 10,000 rows)</label>
+            <textarea id="qa-up-paste" rows="5" placeholder="Paste up to 10,000 T1, Wins, or Technical audit rows here..." class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono"></textarea>
           </div>
+
+          <!-- Progress Bar -->
+          <div id="qa-up-progress-wrap" class="hidden space-y-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="flex justify-between text-xs font-bold text-slate-700">
+              <span id="qa-up-progress-label">Preparing bulk import...</span>
+              <span id="qa-up-progress-pct">0%</span>
+            </div>
+            <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div id="qa-up-progress-bar" class="h-full bg-indigo-600 transition-all duration-150" style="width:0%"></div>
+            </div>
+          </div>
+
           <div class="flex justify-end gap-2">
-            <button onclick="closeModal()" class="px-4 py-2 text-xs font-semibold text-slate-600">Cancel</button>
-            <button onclick="processQaRawUpload()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Process &amp; Update Dashboard</button>
+            <button id="qa-up-cancel-btn" onclick="closeModal()" class="px-4 py-2 text-xs font-semibold text-slate-600">Cancel</button>
+            <button id="qa-up-submit-btn" onclick="processQaRawUpload()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">Process Bulk Upload</button>
           </div>
         </div>`);
     }
 
-    function processQaRawUpload() {
+    function setUploadProgress(prefix, label, pct) {
+      const wrap = document.getElementById(`${prefix}-progress-wrap`);
+      const lbl = document.getElementById(`${prefix}-progress-label`);
+      const pEl = document.getElementById(`${prefix}-progress-pct`);
+      const bar = document.getElementById(`${prefix}-progress-bar`);
+      if (wrap) wrap.classList.remove('hidden');
+      if (lbl) lbl.textContent = label;
+      if (pEl) pEl.textContent = `${Math.round(pct)}%`;
+      if (bar) bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    }
+
+    async function processQaRawUpload() {
       const teamChoice = document.getElementById('qa-up-team').value;
       const mode = document.getElementById('qa-up-mode').value;
       const fileInput = document.getElementById('qa-up-file');
       const pasteText = document.getElementById('qa-up-paste').value.trim();
+      const submitBtn = document.getElementById('qa-up-submit-btn');
 
       const normKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-      const ingestMatrix = (matrix) => {
+      const ingestMatrix = async (matrix) => {
         if (!matrix || matrix.length < 2) return showToast('No data rows found.', 'error');
+        if (submitBtn) submitBtn.disabled = true;
+
+        const dataRowCount = matrix.length - 1;
+        const maxRowsToRead = Math.min(dataRowCount, MAX_BULK_ENTRIES);
+        const cappedNotice = dataRowCount > MAX_BULK_ENTRIES ? ` (first ${MAX_BULK_ENTRIES.toLocaleString()} of ${dataRowCount.toLocaleString()} rows)` : '';
+
+        setUploadProgress('qa-up', `Indexing columns for ${maxRowsToRead.toLocaleString()} rows...`, 5);
+        await yieldToMain();
+
         const headers = matrix[0].map((h) => String(h || '').trim());
         const headerMap = {};
         headers.forEach((h, i) => { headerMap[normKey(h)] = i; });
@@ -1881,92 +2575,169 @@
           else sheet = 'T1_Raw_Data';
         }
         const schema = TEAM_SCHEMAS[sheet] || TEAM_SCHEMAS.T1_Raw_Data;
-        const getVal = (row, ...keys) => {
+
+        // Pre-resolve column indices ONCE outside the 10k loop for 50x faster ingestion
+        const findCol = (...keys) => {
           for (const k of keys) {
             const idx = headerMap[normKey(k)];
-            if (idx !== undefined && row[idx] !== undefined && String(row[idx]).trim() !== '') return cleanMojibake(row[idx]);
+            if (idx !== undefined) return idx;
           }
-          return '';
+          return -1;
         };
+        const colEmail = findCol('agent_email', 'email');
+        const colAgent = findCol('Agent_Name', 'agent_name', 'Agent');
+        const colConv = findCol('Conversation_ID', 'conversation_id');
+        const colScore = findCol('Final_Score', 'final_score');
+        const colDate = findCol('date_created', 'created_at', 'date');
+        const colTaker = findCol('Taker_Name', 'taker_name');
+        const colUrl = findCol('URL', 'url');
+        const colChan = findCol('Channel', 'channel');
+        const colStatus = findCol('Ticket_Status', 'ticket_status');
+        const colMon = findCol('Monitoring_Type', 'monitoring_type');
+        const colTopic = findCol('Interaction_Related_To', 'interaction_related_to');
+        const colRet = findCol('retained_yes_no');
+
+        const attrCols = schema.attributes.map((attr) => ({
+          ...attr,
+          valIdx: findCol(attr.key),
+          commIdx: findCol(attr.comment)
+        }));
+
+        const readCell = (row, idx) => (idx >= 0 && row[idx] !== undefined && row[idx] !== '') ? cleanMojibake(row[idx]) : '';
 
         const imported = [];
-        for (let r = 1; r < matrix.length; r++) {
+        const batchTs = Date.now();
+
+        for (let r = 1; r <= maxRowsToRead; r++) {
           const row = matrix[r];
-          if (!row || !row.length) continue;
-          const email = getVal(row, 'agent_email', 'email');
-          let agentName = getVal(row, 'Agent_Name', 'agent_name', 'Agent');
-          if (!agentName && email) agentName = nameFromEmail(email);
-          const convId = getVal(row, 'Conversation_ID', 'conversation_id');
-          const scoreRaw = getVal(row, 'Final_Score', 'final_score');
-          if (!agentName && !convId && !scoreRaw) continue;
+          if (row && row.length) {
+            const email = readCell(row, colEmail);
+            let agentName = readCell(row, colAgent);
+            if (!agentName && email) agentName = nameFromEmail(email);
+            const convId = readCell(row, colConv);
+            const scoreRaw = readCell(row, colScore);
 
-          const score = Math.min(100, Math.max(0, parseFloat(String(scoreRaw).replace('%', '')) || 0));
-          const dateStr = parseSafeDate(getVal(row, 'date_created', 'created_at', 'date'));
-          const failedAttributes = [], commentedAttributes = [];
+            if (agentName || convId || scoreRaw) {
+              const score = Math.min(100, Math.max(0, parseFloat(String(scoreRaw).replace('%', '')) || 0));
+              const dateStr = parseSafeDate(colDate >= 0 ? row[colDate] : '');
+              const failedAttributes = [];
+              const commentedAttributes = [];
 
-          schema.attributes.forEach((attr) => {
-            const val = getVal(row, attr.key);
-            const comm = getVal(row, attr.comment);
-            const isNo = val.toLowerCase() === 'no';
-            const hasComm = isMeaningfulComment(comm);
-            if (isNo) failedAttributes.push({ key: attr.key, label: attr.label, comp: attr.comp, status: 'No', isFailed: true, comment: hasComm ? comm : '' });
-            else if (hasComm) commentedAttributes.push({ key: attr.key, label: attr.label, comp: attr.comp, status: val || 'Yes', isFailed: false, comment: comm });
-          });
+              for (let a = 0; a < attrCols.length; a++) {
+                const ac = attrCols[a];
+                const val = readCell(row, ac.valIdx);
+                const comm = readCell(row, ac.commIdx);
+                const isNo = val.toLowerCase() === 'no';
+                const hasComm = isMeaningfulComment(comm);
+                if (isNo) failedAttributes.push({ key: ac.key, label: ac.label, comp: ac.comp, status: 'No', isFailed: true, comment: hasComm ? comm : '' });
+                else if (hasComm) commentedAttributes.push({ key: ac.key, label: ac.label, comp: ac.comp, status: val || 'Yes', isFailed: false, comment: comm });
+              }
 
-          const rec = {
-            id: `ev-${Date.now()}-${r}`,
-            sheet,
-            conversationId: convId || `ROW-${r}`,
-            agentName: agentName || 'Unknown Agent',
-            agentEmail: email,
-            takerName: getVal(row, 'Taker_Name', 'taker_name'),
-            url: getVal(row, 'URL', 'url'),
-            date: dateStr,
-            channel: getVal(row, 'Channel', 'channel') || 'Unspecified',
-            status: getVal(row, 'Ticket_Status', 'ticket_status') || 'Done',
-            monitoringType: getVal(row, 'Monitoring_Type', 'monitoring_type') || 'Remote',
-            topic: getVal(row, 'Interaction_Related_To', 'interaction_related_to') || '',
-            score,
-            retained: getVal(row, 'retained_yes_no'),
-            failedAttributes,
-            commentedAttributes
-          };
-          if (!isExcludedEvaluation(rec)) imported.push(rec);
+              // Deterministic ID when Conversation_ID exists in dedupe mode
+              const stableId = (mode === 'dedupe' && convId)
+                ? `ev-${sheet}-${convId.replace(/[^a-zA-Z0-9_-]/g, '')}`
+                : `ev-${batchTs}-${r}`;
+
+              const rec = {
+                id: stableId,
+                sheet,
+                conversationId: convId || `ROW-${r}`,
+                agentName: agentName || 'Unknown Agent',
+                agentEmail: email,
+                takerName: readCell(row, colTaker),
+                url: readCell(row, colUrl),
+                date: dateStr,
+                channel: readCell(row, colChan) || 'Unspecified',
+                status: readCell(row, colStatus) || 'Done',
+                monitoringType: readCell(row, colMon) || 'Remote',
+                topic: readCell(row, colTopic) || '',
+                score,
+                retained: readCell(row, colRet),
+                failedAttributes,
+                commentedAttributes
+              };
+              if (!isExcludedEvaluation(rec)) imported.push(rec);
+            }
+          }
+
+          if (r % PARSE_CHUNK_SIZE === 0 || r === maxRowsToRead) {
+            const pct = 5 + (r / maxRowsToRead) * (sbClient && sbConfig.autoSync ? 45 : 90);
+            setUploadProgress('qa-up', `Parsed ${r.toLocaleString()} / ${maxRowsToRead.toLocaleString()} rows...`, pct);
+            await yieldToMain();
+          }
         }
 
         if (mode === 'replace') {
           appData.rawEvaluations = appData.rawEvaluations.filter((e) => e.sheet !== sheet);
+          if (sbClient && sbConfig.autoSync) await clearSupabaseSheetEvaluations(sheet);
+          appData.rawEvaluations = [...imported, ...appData.rawEvaluations];
+        } else if (mode === 'dedupe') {
+          const map = new Map();
+          appData.rawEvaluations.forEach((e) => {
+            const k = `${e.sheet}::${e.conversationId || e.id}`;
+            map.set(k, e);
+          });
+          imported.forEach((e) => {
+            const k = `${e.sheet}::${e.conversationId || e.id}`;
+            if (map.has(k)) e.id = map.get(k).id;
+            map.set(k, e);
+          });
+          appData.rawEvaluations = Array.from(map.values());
+        } else {
+          appData.rawEvaluations = [...imported, ...appData.rawEvaluations];
         }
-        appData.rawEvaluations = [...imported, ...appData.rawEvaluations];
+
         uiState.selectedAgents = [];
         uiState.qaDataset = 'Combined';
         uiState.mtdTeam = sheet;
         saveState();
+
+        // Sync to Supabase in 500-row batches if connected
+        if (sbClient && sbConfig.autoSync && imported.length > 0) {
+          const sbRes = await upsertEvaluationsToSupabase(imported, (done, tot) => {
+            const pct = 50 + (done / tot) * 50;
+            setUploadProgress('qa-up', `Syncing to Supabase: ${done.toLocaleString()} / ${tot.toLocaleString()}...`, pct);
+          });
+          if (!sbRes.ok) {
+            showToast(`Saved ${imported.length.toLocaleString()} locally, but Supabase sync reported: ${sbRes.error}`, 'warning');
+          }
+        }
+
         closeModal();
         renderQaDashboard();
-        showToast(`Imported ${imported.length} ${schema.label} audits successfully!`);
+        showToast(`Imported ${imported.length.toLocaleString()} ${schema.label} audits${cappedNotice}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
       };
 
       if (fileInput && fileInput.files && fileInput.files[0]) {
         const file = fileInput.files[0];
         const ext = file.name.split('.').pop().toLowerCase();
+        setUploadProgress('qa-up', `Reading file ${file.name}...`, 2);
         if ((ext === 'xlsx' || ext === 'xls') && window.XLSX) {
           const reader = new FileReader();
-          reader.onload = (ev) => {
+          reader.onload = async (ev) => {
             try {
+              await yieldToMain();
               const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
               const matrix = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
-              ingestMatrix(matrix);
-            } catch (err) { showToast('Excel error: ' + err.message, 'error'); }
+              await ingestMatrix(matrix);
+            } catch (err) {
+              if (submitBtn) submitBtn.disabled = false;
+              showToast('Excel error: ' + err.message, 'error');
+            }
           };
           reader.readAsArrayBuffer(file);
         } else {
           const reader = new FileReader();
-          reader.onload = (ev) => ingestMatrix(parseDelimitedText(ev.target.result));
+          reader.onload = async (ev) => {
+            await yieldToMain();
+            await ingestMatrix(parseDelimitedText(ev.target.result));
+          };
           reader.readAsText(file);
         }
       } else if (pasteText) {
-        ingestMatrix(parseDelimitedText(pasteText));
+        setUploadProgress('qa-up', 'Parsing pasted rows...', 2);
+        await yieldToMain();
+        await ingestMatrix(parseDelimitedText(pasteText));
       } else {
         showToast('Please select a file or paste raw data.', 'warning');
       }
@@ -2006,7 +2777,10 @@
         failedAttributes: [],
         commentedAttributes: []
       };
-      if (!isExcludedEvaluation(rec)) appData.rawEvaluations.unshift(rec);
+      if (!isExcludedEvaluation(rec)) {
+        appData.rawEvaluations.unshift(rec);
+        if (sbClient && sbConfig.autoSync) upsertEvaluationsToSupabase([rec]);
+      }
       saveState();
       closeModal();
       renderQaDashboard();
@@ -2014,9 +2788,7 @@
     }
 
     function triggerQaDashboardPdfSummary() {
-      let mode = uiState.pdfPeriodMode;
-      let start = uiState.pdfDateStart, end = uiState.pdfDateEnd, val = uiState.pdfPeriodValue;
-      generateExecutiveTeamPdf(mode, start, end, val);
+      generateExecutiveTeamPdf(uiState.pdfPeriodMode, uiState.pdfDateStart, uiState.pdfDateEnd, uiState.pdfPeriodValue);
     }
 
     function generateExecutiveTeamPdf(mode = 'All', start = '', end = '', periodVal = '') {
@@ -2048,12 +2820,12 @@
 
         return `
           <div style="margin-top:24px;page-break-inside:avoid;">
-            <h2 style="font-size:16px;border-bottom:2px solid #4f46e5;padding-bottom:6px;margin-bottom:10px;">${title} — Avg: ${avg}% (${tr.length} Audits)${retPct !== null ? ` • Retention: ${retPct}%` : ''}</h2>
+            <h2 style="font-size:16px;border-bottom:2px solid #4f46e5;padding-bottom:6px;margin-bottom:10px;">${title} — Avg: ${avg}% (${tr.length.toLocaleString()} Audits)${retPct !== null ? ` • Retention: ${retPct}%` : ''}</h2>
             <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:12px;">
               <thead><tr style="background:#f1f5f9;"><th style="text-align:left;padding:6px;border:1px solid #cbd5e1;">Agent</th><th style="text-align:right;padding:6px;border:1px solid #cbd5e1;">Audits</th><th style="text-align:right;padding:6px;border:1px solid #cbd5e1;">Avg Score</th><th style="text-align:right;padding:6px;border:1px solid #cbd5e1;">Failed Attrs</th></tr></thead>
-              <tbody>${agRows.length ? agRows.map((a) => `<tr><td style="padding:5px;border:1px solid #e2e8f0;">${esc(a.name)}</td><td style="text-align:right;padding:5px;border:1px solid #e2e8f0;">${a.cnt}</td><td style="text-align:right;padding:5px;border:1px solid #e2e8f0;font-weight:700;">${a.avg}%</td><td style="text-align:right;padding:5px;border:1px solid #e2e8f0;">${a.errs}</td></tr>`).join('') : '<tr><td colspan="4" style="padding:6px;text-align:center;color:#94a3b8;">No audits in period</td></tr>'}</tbody>
+              <tbody>${agRows.length ? agRows.map((a) => `<tr><td style="padding:5px;border:1px solid #e2e8f0;">${esc(a.name)}</td><td style="text-align:right;padding:5px;border:1px solid #e2e8f0;">${a.cnt.toLocaleString()}</td><td style="text-align:right;padding:5px;border:1px solid #e2e8f0;font-weight:700;">${a.avg}%</td><td style="text-align:right;padding:5px;border:1px solid #e2e8f0;">${a.errs.toLocaleString()}</td></tr>`).join('') : '<tr><td colspan="4" style="padding:6px;text-align:center;color:#94a3b8;">No audits in period</td></tr>'}</tbody>
             </table>
-            ${errRows.length ? `<p style="font-size:11px;font-weight:700;margin:4px 0;">Error Breakdown (Failed Attributes):</p><div style="font-size:11px;">${errRows.map(([k, v]) => `<span style="display:inline-block;margin:2px 6px 2px 0;padding:3px 8px;background:#fff1f2;border:1px solid #fecdd3;border-radius:99px;">${esc(k)}: <strong>${v}</strong></span>`).join('')}</div>` : ''}
+            ${errRows.length ? `<p style="font-size:11px;font-weight:700;margin:4px 0;">Error Breakdown (Failed Attributes):</p><div style="font-size:11px;">${errRows.map(([k, v]) => `<span style="display:inline-block;margin:2px 6px 2px 0;padding:3px 8px;background:#fff1f2;border:1px solid #fecdd3;border-radius:99px;">${esc(k)}: <strong>${v.toLocaleString()}</strong></span>`).join('')}</div>` : ''}
           </div>`;
       };
 
@@ -2064,10 +2836,10 @@
           <p style="font-size:12px;color:#475569;margin-top:4px;">Separated Performance Report: T1 General • Wins • Technical Team | Period: <strong>${esc(periodLabel)}</strong></p>
           <hr style="margin:14px 0;border:none;border-top:2px solid #0f172a;" />
           <div style="display:flex;gap:16px;font-size:12px;margin-bottom:16px;">
-            <div><strong>Total Audits:</strong> ${rows.length}</div>
+            <div><strong>Total Audits:</strong> ${rows.length.toLocaleString()}</div>
             <div><strong>Overall Avg:</strong> ${overallAvg}%</div>
             <div><strong>100% Pass Rate:</strong> ${overallPass100}%</div>
-            <div><strong>Failed Attributes:</strong> ${overallFailed}</div>
+            <div><strong>Failed Attributes:</strong> ${overallFailed.toLocaleString()}</div>
           </div>
           ${buildTeamSection('T1_Raw_Data', '1. T1 General Team')}
           ${buildTeamSection('Wins_Raw_Data', '2. Wins Team')}
@@ -2084,7 +2856,7 @@
       openModal(`
         <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
           <div class="flex items-center justify-between"><h3 class="font-bold text-slate-900 text-sm">Download Performance Summary Report</h3><button onclick="closeModal()" class="p-1"><i data-lucide="x" class="w-4 h-4"></i></button></div>
-          <p class="text-xs text-slate-500">Export separated T1 General, Wins, and Technical Team performance as PDF or Excel (.xlsx).</p>
+          <p class="text-xs text-slate-500">Export separated T1 General, Wins, and Technical Team performance (including 10,000+ row datasets) as PDF or Excel (.xlsx).</p>
           <div class="flex flex-col gap-2">
             <button onclick="closeModal(); triggerQaDashboardPdfSummary()" class="w-full py-2.5 rounded-lg bg-rose-600 text-white text-xs font-semibold">Download Team PDF Summary</button>
             <button onclick="generateExcelReport(); closeModal()" class="w-full py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Download Excel Workbook (.xlsx)</button>
@@ -2098,6 +2870,7 @@
       const wb = XLSX.utils.book_new();
       const sheetData = rows.map((r) => ({
         Team: TEAM_SCHEMAS[r.sheet]?.label || r.sheet,
+        Conversation_ID: r.conversationId,
         Date: r.date,
         Agent: r.agentName,
         Auditor: r.takerName,
@@ -2108,11 +2881,11 @@
       }));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheetData), 'QA_Summary');
       XLSX.writeFile(wb, `QA_Performance_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
-      showToast('Excel report downloaded!');
+      showToast(`Exported ${rows.length.toLocaleString()} rows to Excel!`);
     }
 
     // =========================================================================
-    // 6. ATA AUDIT TRACKER (Manual Submission + Exact Alignment + Bulk Upload)
+    // 6. ATA AUDIT TRACKER (Paginated for 10k + 10k Bulk Upload + Supabase Sync)
     // =========================================================================
     function renderAtaTracker() {
       const mc = document.getElementById('main-content');
@@ -2139,17 +2912,23 @@
       const avgAlign = validFiltered.length ? Math.round((validFiltered.reduce((s, a) => s + Number(a.alignmentScore), 0) / validFiltered.length) * 10) / 10 : null;
       const wkCount = allClean.filter((a) => a.week === curW).length;
 
+      const pageSize = 100;
+      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+      const curPage = Math.min(Math.max(1, uiState.ataPage || 1), totalPages);
+      uiState.ataPage = curPage;
+      const pageRows = filtered.slice((curPage - 1) * pageSize, curPage * pageSize);
+
       mc.innerHTML = `
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-xs font-bold text-slate-700">ATA Filters:</span>
             ${tabYearSelectHtml('ata', 'renderAtaTracker()', true)}
-            <select onchange="setTabFilter('ata','roleFilter',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+            <select onchange="setTabFilter('ata','roleFilter',this.value); uiState.ataPage=1; renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
               <option value="All">All Roles</option>
               <option value="QA Team Member" ${f.roleFilter==='QA Team Member'?'selected':''}>QA Team Member</option>
               <option value="Team Leader" ${f.roleFilter==='Team Leader'?'selected':''}>Team Leader</option>
             </select>
-            <select onchange="setTabFilter('ata','errorFilter',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+            <select onchange="setTabFilter('ata','errorFilter',this.value); uiState.ataPage=1; renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
               <option value="All">All Findings</option>
               <option value="Aligned100" ${f.errorFilter==='Aligned100'?'selected':''}>Aligned (100%)</option>
               <option value="Highlight" ${f.errorFilter==='Highlight'?'selected':''}>Highlight</option>
@@ -2160,7 +2939,7 @@
           </div>
           <div class="flex flex-wrap gap-2">
             <button onclick="openAtaBulkUploadModal()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5">
-              <i data-lucide="upload" class="w-3.5 h-3.5"></i> Bulk Upload ATA
+              <i data-lucide="upload" class="w-3.5 h-3.5"></i> Bulk Upload ATA (Up to 10k)
             </button>
             <button onclick="uiState.ataShowForm=!uiState.ataShowForm; renderAtaTracker()" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">+ Add New Audit</button>
           </div>
@@ -2168,9 +2947,9 @@
 
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
           ${kpiTile('Weekly ATA Target', `${wkCount} / ${appData.config.weeklyAuditTarget}`, `${curW} progress`, wkCount >= appData.config.weeklyAuditTarget ? 'text-emerald-600' : 'text-rose-600')}
-          ${kpiTile('Average Alignment Score', avgAlign !== null ? avgAlign + '%' : '—', `${validFiltered.length} scored audits`, 'text-indigo-600')}
-          ${kpiTile('Highlight Findings', filtered.filter((a) => a.errorType === 'Highlight').length, '1 Attr=90% • 2 Attrs=80%', 'text-amber-600')}
-          ${kpiTile('Critical Errors', filtered.filter((a) => a.errorType === 'Critical Error').length, '>2 Critical = 0%', 'text-rose-600')}
+          ${kpiTile('Average Alignment Score', avgAlign !== null ? avgAlign + '%' : '—', `${validFiltered.length.toLocaleString()} scored audits`, 'text-indigo-600')}
+          ${kpiTile('Highlight Findings', filtered.filter((a) => a.errorType === 'Highlight').length.toLocaleString(), '1 Attr=90% • 2 Attrs=80%', 'text-amber-600')}
+          ${kpiTile('Critical Errors', filtered.filter((a) => a.errorType === 'Critical Error').length.toLocaleString(), '>2 Critical = 0%', 'text-rose-600')}
         </div>
 
         ${uiState.ataShowForm ? `
@@ -2201,11 +2980,14 @@
 
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <div class="p-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <input type="text" value="${esc(f.search)}" oninput="setTabFilter('ata','search',this.value); renderAtaTracker()" placeholder="Search employee, auditor, feedback..." class="text-xs border border-slate-200 rounded-lg px-3 py-1.5 w-64" />
-            <select onchange="setTabFilter('ata','sort',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
-              <option value="date_desc" ${f.sort==='date_desc'?'selected':''}>Sort: Newest Date</option>
-              <option value="score_desc" ${f.sort==='score_desc'?'selected':''}>Sort: Highest Alignment</option>
-            </select>
+            <input type="text" value="${esc(f.search)}" oninput="setTabFilter('ata','search',this.value); uiState.ataPage=1; renderAtaTracker()" placeholder="Search employee, auditor, feedback..." class="text-xs border border-slate-200 rounded-lg px-3 py-1.5 w-64" />
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-slate-500">${filtered.length.toLocaleString()} records</span>
+              <select onchange="setTabFilter('ata','sort',this.value); renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
+                <option value="date_desc" ${f.sort==='date_desc'?'selected':''}>Sort: Newest Date</option>
+                <option value="score_desc" ${f.sort==='score_desc'?'selected':''}>Sort: Highest Alignment</option>
+              </select>
+            </div>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
@@ -2213,7 +2995,7 @@
                 <tr><th class="px-3 py-3">Date</th><th class="px-3 py-3">Auditor</th><th class="px-3 py-3">Audited</th><th class="px-3 py-3">Ticket</th><th class="px-3 py-3 text-right">Aud / My</th><th class="px-3 py-3 text-right">Alignment</th><th class="px-3 py-3">Area / Feedback</th><th class="px-3 py-3"></th></tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
-                ${filtered.length === 0 ? `<tr><td colspan="8" class="px-4 py-8 text-center text-slate-400">No ATA audits logged yet. Click Add New Audit or Bulk Upload ATA.</td></tr>` : filtered.map((a) => `
+                ${pageRows.length === 0 ? `<tr><td colspan="8" class="px-4 py-8 text-center text-slate-400">No ATA audits logged yet. Click Add New Audit or Bulk Upload ATA.</td></tr>` : pageRows.map((a) => `
                   <tr class="hover:bg-slate-50">
                     <td class="px-3 py-2.5 whitespace-nowrap">${esc(a.auditDate)}</td>
                     <td class="px-3 py-2.5 font-semibold">${esc(a.auditorName)}</td>
@@ -2227,6 +3009,12 @@
               </tbody>
             </table>
           </div>
+          ${totalPages > 1 ? `
+            <div class="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
+              <button onclick="uiState.ataPage=${curPage - 1}; renderAtaTracker()" ${curPage <= 1 ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40">← Prev 100</button>
+              <span class="font-bold text-slate-600">Page ${curPage} of ${totalPages} (${filtered.length.toLocaleString()} ATA records)</span>
+              <button onclick="uiState.ataPage=${curPage + 1}; renderAtaTracker()" ${curPage >= totalPages ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40">Next 100 →</button>
+            </div>` : ''}
         </div>`;
     }
 
@@ -2263,7 +3051,10 @@
         auditDate,
         week: getIsoWeek(auditDate)
       };
-      if (!isExcludedAta(rec)) appData.ataAudits.unshift(rec);
+      if (!isExcludedAta(rec)) {
+        appData.ataAudits.unshift(rec);
+        if (sbClient && sbConfig.autoSync) upsertAtaToSupabase([rec]);
+      }
       uiState.ataShowForm = false;
       saveState();
       renderAtaTracker();
@@ -2273,6 +3064,7 @@
     function deleteAtaAudit(id) {
       appData.ataAudits = appData.ataAudits.filter((a) => a.id !== id);
       saveState();
+      if (sbClient && sbConfig.autoSync) deleteSupabaseRecord('qa_ata_audits', id);
       renderAtaTracker();
       showToast('ATA record deleted.');
     }
@@ -2281,7 +3073,13 @@
       openModal(`
         <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4">
           <div class="flex items-center justify-between">
-            <div><h3 class="font-bold text-slate-900 text-base">Bulk Upload ATA Table</h3><p class="text-xs text-slate-500">Supports your exact sheet format (Name row + Ticket URL, Auditor score, My Score, Alignment Score, Area Of Concern, Feedback/Comment, Date)</p></div>
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="font-bold text-slate-900 text-base">Bulk Upload ATA Table</h3>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-extrabold">UP TO 10,000 ENTRIES</span>
+              </div>
+              <p class="text-xs text-slate-500">Supports multi-sheet Excel &amp; CSV/TSV up to 10,000 rows + automatic Supabase batch sync</p>
+            </div>
             <button onclick="closeModal()" class="p-1"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2292,27 +3090,44 @@
             <input id="ata-bulk-default-other" type="text" value="${esc(appData.teamMembers[0]?.name || 'QA Lead')}" placeholder="Default Counterpart Name" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           </div>
           <input id="ata-bulk-file" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" class="w-full text-xs border border-slate-300 rounded-lg p-2 bg-slate-50" />
-          <textarea id="ata-bulk-paste" rows="6" placeholder="Paste your ATA table directly here..." class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono"></textarea>
+          <textarea id="ata-bulk-paste" rows="6" placeholder="Paste up to 10,000 ATA rows directly here..." class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono"></textarea>
+
+          <!-- Progress Bar -->
+          <div id="ata-up-progress-wrap" class="hidden space-y-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="flex justify-between text-xs font-bold text-slate-700">
+              <span id="ata-up-progress-label">Processing ATA rows...</span>
+              <span id="ata-up-progress-pct">0%</span>
+            </div>
+            <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div id="ata-up-progress-bar" class="h-full bg-emerald-600 transition-all duration-150" style="width:0%"></div>
+            </div>
+          </div>
+
           <div class="flex justify-end gap-2">
             <button onclick="closeModal()" class="px-4 py-2 text-xs text-slate-600">Cancel</button>
-            <button onclick="processAtaBulkUpload()" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Import ATA Rows</button>
+            <button id="ata-up-submit-btn" onclick="processAtaBulkUpload()" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Import ATA Rows</button>
           </div>
         </div>`);
     }
 
-    function processAtaBulkUpload() {
+    async function processAtaBulkUpload() {
       const roleMap = document.getElementById('ata-bulk-role-map').value;
       const otherName = document.getElementById('ata-bulk-default-other').value.trim() || 'QA Lead';
       const fileInput = document.getElementById('ata-bulk-file');
       const pasteVal = document.getElementById('ata-bulk-paste').value.trim();
+      const submitBtn = document.getElementById('ata-up-submit-btn');
 
-      const ingest = (matrix, fallbackSection = '') => {
+      const importedAll = [];
+      const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      const collectFromMatrix = async (matrix, fallbackSection = '') => {
         let sectionName = fallbackSection;
         let idx = null;
-        let added = 0;
-        const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const maxLen = Math.min(matrix.length, MAX_BULK_ENTRIES + 50);
+        const batchTs = Date.now();
 
-        for (let r = 0; r < matrix.length; r++) {
+        for (let r = 0; r < maxLen; r++) {
+          if (importedAll.length >= MAX_BULK_ENTRIES) break;
           const row = matrix[r].map((c) => cleanMojibake(c));
           const nonEmpty = row.filter(Boolean);
           if (!nonEmpty.length) continue;
@@ -2336,14 +3151,14 @@
           }
           if (!idx) continue;
           const url = row[idx.url] || '';
-          if (!url || !url.includes('http')) continue; // skip empty date-only template rows
+          if (!url || !url.includes('http')) continue;
 
           const audScore = parseFloat(String(row[idx.aud] || '0').replace('%', '')) || 0;
           const myScore = parseFloat(String(row[idx.my] || '0').replace('%', '')) || 0;
           const alignScore = parseFloat(String(row[idx.align] || '100').replace('%', ''));
           const dStr = parseSafeDate(row[idx.date]);
           const rec = {
-            id: `ata-b-${Date.now()}-${r}`,
+            id: `ata-b-${batchTs}-${importedAll.length + 1}`,
             auditorName: roleMap === 'auditor' ? (sectionName || otherName) : otherName,
             auditedEmployee: roleMap === 'audited' ? (sectionName || 'QA Member') : otherName,
             employeeRole: 'QA Team Member',
@@ -2359,31 +3174,59 @@
             auditDate: dStr || new Date().toISOString().slice(0, 10),
             week: getIsoWeek(dStr)
           };
-          if (!isExcludedAta(rec)) { appData.ataAudits.unshift(rec); added++; }
+          if (!isExcludedAta(rec)) importedAll.push(rec);
+
+          if (r % PARSE_CHUNK_SIZE === 0) {
+            setUploadProgress('ata-up', `Parsed ${importedAll.length.toLocaleString()} ATA rows...`, Math.min(50, (r / maxLen) * 50));
+            await yieldToMain();
+          }
         }
+      };
+
+      const finalizeAtaImport = async () => {
+        appData.ataAudits = [...importedAll, ...appData.ataAudits];
         saveState();
+        if (sbClient && sbConfig.autoSync && importedAll.length > 0) {
+          const res = await upsertAtaToSupabase(importedAll, (done, tot) => {
+            setUploadProgress('ata-up', `Syncing ATA to Supabase: ${done.toLocaleString()} / ${tot.toLocaleString()}...`, 50 + (done / tot) * 50);
+          });
+          if (!res.ok) showToast(`Saved locally, Supabase sync warning: ${res.error}`, 'warning');
+        }
         closeModal();
         renderAtaTracker();
-        showToast(`Imported ${added} ATA audit records!`);
+        showToast(`Imported ${importedAll.length.toLocaleString()} ATA audit records${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
       };
 
       if (fileInput?.files?.[0]) {
+        if (submitBtn) submitBtn.disabled = true;
+        setUploadProgress('ata-up', 'Reading ATA file...', 5);
         const file = fileInput.files[0];
         const ext = file.name.split('.').pop().toLowerCase();
         if ((ext === 'xlsx' || ext === 'xls') && window.XLSX) {
           const reader = new FileReader();
-          reader.onload = (ev) => {
+          reader.onload = async (ev) => {
             const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
-            wb.SheetNames.forEach((sn) => ingest(XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' }), sn));
+            for (const sn of wb.SheetNames) {
+              if (importedAll.length >= MAX_BULK_ENTRIES) break;
+              await collectFromMatrix(XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: '' }), sn);
+            }
+            await finalizeAtaImport();
           };
           reader.readAsArrayBuffer(file);
         } else {
           const reader = new FileReader();
-          reader.onload = (ev) => ingest(parseDelimitedText(ev.target.result));
+          reader.onload = async (ev) => {
+            await collectFromMatrix(parseDelimitedText(ev.target.result));
+            await finalizeAtaImport();
+          };
           reader.readAsText(file);
         }
       } else if (pasteVal) {
-        ingest(parseDelimitedText(pasteVal));
+        if (submitBtn) submitBtn.disabled = true;
+        setUploadProgress('ata-up', 'Parsing pasted ATA rows...', 5);
+        await yieldToMain();
+        await collectFromMatrix(parseDelimitedText(pasteVal));
+        await finalizeAtaImport();
       } else {
         showToast('Please paste your ATA table or upload a file.', 'warning');
       }
@@ -2559,7 +3402,6 @@
             </div>
           </div>`).join('')}
 
-        <!-- Triads Section with Independent Custom Date Range -->
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="font-bold text-slate-900 text-sm">${esc(m.name)} — Triads Coaching Records</h4>
@@ -2652,7 +3494,6 @@
       const participants = Array.isArray(session.participants) ? session.participants : [];
       const benchmarkIdx = session.benchmarkName ? participants.indexOf(session.benchmarkName) : -1;
 
-      // 1. Compute each attribute's alignment score independently out of 100%
       session.matrixRows.forEach((row) => {
         const answers = row.answers || {};
         const answeredEntries = participants
@@ -2663,7 +3504,6 @@
           });
 
         const totalAnswered = answeredEntries.length;
-        // Determine this attribute's independent expected/correct answer
         let expected = row.expectedAnswer;
         if (expected !== 'Yes' && expected !== 'No') {
           if (benchmarkIdx >= 0 && answers[participants[benchmarkIdx]]) {
@@ -2681,11 +3521,9 @@
         const matchingCount = answeredEntries.filter((x) => x.val.toLowerCase() === expected.toLowerCase()).length;
         row.answeredCount = totalAnswered;
         row.matchingCount = matchingCount;
-        // Strictly out of 100% based on this attribute independently
         row.alignmentPct = totalAnswered > 0 ? Math.round((matchingCount / totalAnswered) * 100) : 0;
       });
 
-      // 2. Compute each participant's alignment score independently across attributes they answered
       const participantScores = {};
       participants.forEach((p) => {
         let pAns = 0, pMatch = 0;
@@ -2700,7 +3538,6 @@
       });
       session.participantScores = participantScores;
 
-      // Sync matching QA teamMembers scores for KPI sync compatibility
       const mappedScores = {};
       appData.teamMembers.forEach((m) => {
         const matchP = participants.find((p) => p.toLowerCase().includes(m.name.toLowerCase()));
@@ -2710,7 +3547,6 @@
       });
       if (Object.keys(mappedScores).length) session.scores = { ...(session.scores || {}), ...mappedScores };
 
-      // 3. Overall session alignment = average of independent attribute alignment scores (out of 100%)
       const scoredAttrs = session.matrixRows.filter((r) => r.answeredCount > 0);
       session.alignmentScore = scoredAttrs.length
         ? Math.round((scoredAttrs.reduce((s, r) => s + r.alignmentPct, 0) / scoredAttrs.length) * 100) / 100
@@ -2733,7 +3569,7 @@
     function changeCalibrationBenchmark(sessionId, benchmarkName, program) {
       const s = appData.calibrations.find((c) => c.id === sessionId);
       if (!s || !s.matrixRows) return;
-      s.benchmarkName = benchmarkName;
+      s.benchmarkName = benchmarkName === '__majority__' ? '' : benchmarkName;
       s.matrixRows.forEach((r) => {
         if (benchmarkName === '__majority__') {
           r.expectedAnswer = '';
@@ -2812,7 +3648,7 @@
           <div class="flex items-center justify-between">
             <div>
               <h3 class="font-bold text-slate-900 text-base">Bulk Upload ${program} Bi-Weekly Calibration Matrix</h3>
-              <p class="text-xs text-slate-500">Upload Excel (.xlsx/.xls), CSV, or paste directly from Sheets. Each attribute's alignment score is calculated independently out of 100%.</p>
+              <p class="text-xs text-slate-500">Upload Excel (.xlsx/.xls), CSV, or paste directly from Sheets. Syncs automatically to Supabase when connected.</p>
             </div>
             <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
@@ -2857,7 +3693,6 @@
       if (!matrix || matrix.length < 2) return null;
       const cleanCell = (v) => cleanMojibake(String(v ?? '')).replace(/\s+/g, ' ').trim();
 
-      // Find header row containing participant names
       let headerIdx = -1;
       for (let i = 0; i < Math.min(5, matrix.length); i++) {
         const nonEmpty = matrix[i].map(cleanCell).filter(Boolean);
@@ -2877,7 +3712,6 @@
           break;
         }
         if (low.includes('matching') || low.includes('correct answer') || low === 'total') {
-          // Check if the next column is the Alignment / Score column
           if (hdrRow[c + 1] && /align|score/i.test(hdrRow[c + 1])) scoreColIdx = c + 1;
           break;
         }
@@ -2896,7 +3730,6 @@
         const label = cleanCell(row[0]);
         const lowLabel = label.toLowerCase();
 
-        // Skip summary / alignment score header rows (we calculate everything independently!)
         if (!label) continue;
         if (lowLabel.includes('alignment score') || lowLabel === 'overall alignment' || lowLabel === 'alignment') continue;
 
@@ -2910,7 +3743,6 @@
           continue;
         }
 
-        // Check if this row has Yes/No responses
         const answers = {};
         let yesCnt = 0, noCnt = 0;
         participantCols.forEach((p) => {
@@ -2927,12 +3759,10 @@
         const totalYN = yesCnt + noCnt;
         if (totalYN > 0) {
           let expectedAnswer = '';
-          // Auto-detect this attribute's independent expected answer (Yes/No) from the Score column if present
           if (benchMode === 'auto_score' && scoreColIdx >= 0 && row[scoreColIdx] !== undefined && String(row[scoreColIdx]).trim() !== '') {
             const rawSc = String(row[scoreColIdx]).trim();
             let sheetPct = parseFloat(rawSc.replace('%', ''));
             if (!isNaN(sheetPct)) {
-              // Handle Excel decimal percentages (e.g., 0.5455 -> 54.55)
               if (!rawSc.includes('%') && sheetPct > 0 && sheetPct <= 1) sheetPct = sheetPct * 100;
               const yesPct = (yesCnt / totalYN) * 100;
               const noPct = (noCnt / totalYN) * 100;
@@ -3069,7 +3899,6 @@
         : [];
 
       mc.innerHTML = `
-        <!-- Top Independent Filter & Actions Bar -->
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-xs font-bold text-slate-700">${program} Filters:</span>
@@ -3090,7 +3919,6 @@
           </div>
         </div>
 
-        <!-- Optional Quick Manual Form (Collapsible) -->
         <form id="cal-manual-form" onsubmit="addCalibration(event,'${program}')" class="hidden bg-white rounded-xl border border-indigo-200 p-5 shadow-sm space-y-3">
           <h4 class="font-bold text-slate-900 text-sm">Record ${program} Bi-Weekly Wednesday Calibration</h4>
           <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -3105,7 +3933,6 @@
           <div class="flex justify-end"><button type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save Session</button></div>
         </form>
 
-        <!-- Summary KPI Strip -->
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
           ${kpiTile('Overall Session Alignment', activeSession ? activeSession.alignmentScore + '%' : (avgAlign !== null ? avgAlign + '%' : '—'), activeSession ? `${activeSession.sessionName} (avg of independent attrs)` : `${sessions.length} sessions`, (activeSession?.alignmentScore ?? 0) >= appData.config.alignmentTarget ? 'text-emerald-600' : 'text-amber-600')}
           ${kpiTile('100% Aligned Attributes', activeSession?.matrixRows ? `${perfectAttrs} / ${activeSession.matrixRows.length}` : '—', 'Independent attribute score = 100%', 'text-emerald-600')}
@@ -3113,7 +3940,6 @@
           ${kpiTile(`${program} Sessions Logged`, sessions.length, `Avg across period: ${avgAlign !== null ? avgAlign + '%' : '—'}`, 'text-indigo-600')}
         </div>
 
-        <!-- Session Selector Pills & View Switcher -->
         ${sessions.length > 0 ? `
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap gap-1.5">
@@ -3139,7 +3965,6 @@
           </div>
         ` : ''}
 
-        <!-- Interactive Chart View -->
         ${sessions.length > 0 && (f.calView === 'both' || f.calView === 'charts') ? `
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
@@ -3184,7 +4009,6 @@
           </div>
         ` : ''}
 
-        <!-- Interactive Calibration Matrix Table -->
         ${activeSession?.matrixRows?.length && (f.calView === 'both' || f.calView === 'table') ? `
           <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
@@ -3269,7 +4093,6 @@
           </div>
         ` : ''}
 
-        <!-- History Log View -->
         ${sessions.length > 0 && f.calView === 'history' ? `
           <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
             <table class="w-full text-left text-xs">
@@ -3303,7 +4126,6 @@
     function renderCalibrationCharts(activeSession, sessions, chartType = 'bar') {
       const target = Number(appData.config.alignmentTarget || 90);
 
-      // 1. Independent Per-Attribute Alignment Chart (0-100%)
       if (activeSession?.matrixRows?.length) {
         const sortedAttrs = [...activeSession.matrixRows].sort((a, b) => a.alignmentPct - b.alignmentPct);
         makeChart('ch-cal-attr', {
@@ -3327,7 +4149,6 @@
         });
       }
 
-      // 2. Participant Alignment Chart
       if (activeSession) {
         const pEntries = activeSession.participants?.length
           ? activeSession.participants.map((p) => ({ name: p, score: activeSession.participantScores?.[p] ?? 0 }))
@@ -3367,7 +4188,6 @@
         });
       }
 
-      // 3. Bi-Weekly Alignment Trend
       const chronological = [...sessions].sort((a, b) => a.date.localeCompare(b.date));
       makeChart('ch-cal-trend', {
         type: 'line',
@@ -3404,6 +4224,9 @@
       showToast(`${program} calibration saved! Alignment: ${alignmentScore}%`);
     }
 
+    // =========================================================================
+    // 9. TEAM DISTRIBUTION, PROFILES, REPORTS, TASKS & SUPABASE ADMIN SETTINGS
+    // =========================================================================
     function renderTeamDistribution() {
       const mc = document.getElementById('main-content');
       const f = getTabFilter('team-distribution');
@@ -3483,9 +4306,9 @@
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          ${kpiTile('ATA Alignment Avg', ataAvg !== null ? ataAvg + '%' : '—', 'Submitted audits', 'text-emerald-600')}
-          ${kpiTile('Handled Tickets', tktCnt, 'Total logged', 'text-indigo-600')}
-          ${kpiTile('Triads Completed', triadsCnt, 'Coaching sessions', 'text-amber-600')}
+          ${kpiTile('ATA Alignment Avg', ataAvg !== null ? ataAvg + '%' : '—', `${validAta.length.toLocaleString()} submitted audits`, 'text-emerald-600')}
+          ${kpiTile('Handled Tickets', tktCnt.toLocaleString(), 'Total logged', 'text-indigo-600')}
+          ${kpiTile('Triads Completed', triadsCnt.toLocaleString(), 'Coaching sessions', 'text-amber-600')}
         </div>
         <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex items-center justify-between">
           <div><h4 class="font-bold text-slate-900">${esc(m.name)}</h4><p class="text-xs text-slate-500">${esc(m.role)} • ${esc(m.email)}</p></div>
@@ -3503,7 +4326,7 @@
           <div class="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h3 class="font-bold text-slate-900 text-base">Executive Team Performance &amp; Error Breakdown Reports</h3>
-              <p class="text-xs text-slate-500 mt-1">Separates T1 General, Wins, and Technical Team performance &amp; exact failed attributes.</p>
+              <p class="text-xs text-slate-500 mt-1">Separates T1 General, Wins, and Technical Team performance &amp; exact failed attributes across up to 10,000+ rows.</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <button onclick="generateExecutiveTeamPdf('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd)" class="px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm">Download Team PDF Summary</button>
@@ -3550,11 +4373,91 @@
         </div>`;
     }
 
+    function exportFullJsonBackup() {
+      const blob = new Blob([JSON.stringify(appData)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `QA_Ops_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Full JSON workspace backup downloaded!');
+    }
+
+    function importFullJsonBackup(inputEl) {
+      const file = inputEl?.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async (ev) => {
+        try {
+          const parsed = JSON.parse(ev.target.result);
+          appData = normalizeLoadedState(parsed);
+          saveState();
+          if (sbClient && sbConfig.autoSync) {
+            await pushAllLocalDataToSupabase();
+          }
+          renderApp();
+          showToast(`Restored ${appData.rawEvaluations.length.toLocaleString()} QA audits & workspace state!`);
+        } catch (err) {
+          showToast('Invalid JSON backup file: ' + err.message, 'error');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function openConfirmResetModal() {
+      openModal(`
+        <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="font-bold text-slate-900 text-base">Reset Workspace Data</h3>
+            <button onclick="closeModal()" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <p class="text-xs text-slate-600 leading-relaxed">Choose whether to clear only local browser storage (IndexedDB) or also wipe records inside your connected Supabase workspace namespace (<strong>${esc(sbConfig.workspaceId)}</strong>).</p>
+          <div class="flex flex-col gap-2 pt-1">
+            <button onclick="closeModal(); resetCleanWorkspace(false)" class="w-full py-2.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold">Clear Local Browser Workspace Only</button>
+            ${sbStatus.connected ? `<button onclick="closeModal(); resetCleanWorkspace(true)" class="w-full py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">Clear Both Local &amp; Supabase Cloud (${esc(sbConfig.workspaceId)})</button>` : ''}
+            <button onclick="closeModal()" class="w-full py-2 text-xs font-semibold text-slate-500">Cancel</button>
+          </div>
+        </div>`);
+    }
+
     function renderSettingsView() {
       const mc = document.getElementById('main-content');
       const isAdmin = appData.config.currentUserRole === 'Admin';
       mc.innerHTML = `
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <!-- Supabase Cloud Sync & 10k Bulk Storage Card -->
+          <div class="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
+                  <i data-lucide="database" class="w-5 h-5"></i>
+                </div>
+                <div>
+                  <h3 class="font-bold text-slate-900 text-sm">Supabase Cloud Database &amp; 10,000-Row Storage Engine</h3>
+                  <p class="text-xs text-slate-500">Local IndexedDB stores 10,000+ entries automatically • Connect Supabase for multi-device team sync</p>
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="openSupabaseModal()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
+                  <i data-lucide="plug" class="w-3.5 h-3.5"></i> ${sbStatus.connected ? 'Configure / SQL Schema' : 'Connect Supabase'}
+                </button>
+                ${sbStatus.connected ? `
+                  <button onclick="pushAllLocalDataToSupabase()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Push All → Supabase</button>
+                  <button onclick="pullAllDataFromSupabase(false)" class="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">Pull Supabase → Local</button>
+                ` : ''}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+              ${kpiTile('Connection Status', sbStatus.connected ? 'Connected' : 'Local Mode', sbStatus.connected ? `Workspace: ${sbConfig.workspaceId}` : 'IndexedDB High-Capacity', sbStatus.connected ? 'text-emerald-600' : 'text-slate-700')}
+              ${kpiTile('Stored QA Evaluations', appData.rawEvaluations.length.toLocaleString(), 'Supports 10,000+ per upload', 'text-indigo-600')}
+              ${kpiTile('Stored ATA Audits', appData.ataAudits.length.toLocaleString(), 'Supports 10,000+ per upload', 'text-emerald-600')}
+              ${kpiTile('Calibrations & KPIs', `${appData.calibrations.length} / ${appData.kpis.length}`, 'Synced in workspace state', 'text-amber-600')}
+            </div>
+          </div>
+
+          <!-- QA Team Roster -->
           <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
             <h3 class="font-bold text-slate-900 text-sm">QA Team Roster (Scalable)</h3>
             <div class="space-y-2">
@@ -3565,15 +4468,25 @@
               <button type="submit" ${isAdmin ? '' : 'disabled'} class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50">Add</button>
             </form>
           </div>
+
+          <!-- Workspace Backup & Reset -->
           <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-            <h3 class="font-bold text-slate-900 text-sm">Workspace Administration</h3>
-            <p class="text-xs text-slate-600">Manage local workspace data and annual configurations.</p>
+            <h3 class="font-bold text-slate-900 text-sm">Workspace Backup &amp; Administration</h3>
+            <p class="text-xs text-slate-600">Export or restore full JSON snapshots (including 10,000+ evaluations) or reset workspace storage.</p>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="exportFullJsonBackup()" class="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700">Export JSON Backup</button>
+              <label class="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                Import JSON Backup
+                <input type="file" accept=".json" onchange="importFullJsonBackup(this)" class="hidden" />
+              </label>
+            </div>
             <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
-              <div><p class="text-xs font-bold text-slate-800">Reset Workspace</p><p class="text-[11px] text-slate-500">Clear all uploaded audits and local records</p></div>
-              <button onclick="resetCleanWorkspace()" class="px-3.5 py-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold">Reset Workspace</button>
+              <div><p class="text-xs font-bold text-slate-800">Reset Workspace</p><p class="text-[11px] text-slate-500">Clear uploaded audits, IndexedDB, or cloud namespace</p></div>
+              <button onclick="openConfirmResetModal()" class="px-3.5 py-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold">Reset Workspace</button>
             </div>
           </div>
         </div>`;
+      if (window.lucide) lucide.createIcons();
     }
 
     function addTeamMember(e) {
@@ -3590,7 +4503,7 @@
     }
 
     // =========================================================================
-    // 13. MAIN APP ROUTER & RELIABLE BOOT
+    // 10. MAIN APP ROUTER & ASYNC HIGH-CAPACITY + SUPABASE BOOT
     // =========================================================================
     function renderApp() {
       try {
@@ -3623,13 +4536,26 @@
           <div class="bg-rose-50 border border-rose-200 rounded-xl p-6 space-y-3">
             <h3 class="font-bold text-rose-800 text-sm">Display Error Recovered</h3>
             <p class="text-xs text-rose-700 font-mono">${esc(err.message)}</p>
-            <button onclick="resetCleanWorkspace()" class="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold">Reset Workspace</button>
+            <button onclick="resetCleanWorkspace(false)" class="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold">Reset Workspace</button>
           </div>`;
       }
     }
 
-    function bootApp() {
+    async function bootApp() {
+      initSupabaseClient();
       renderApp();
+
+      // Hydrate full 10,000+ entry state from IndexedDB if available
+      const idbSaved = await idbLoadState();
+      if (idbSaved) {
+        appData = normalizeLoadedState(idbSaved);
+        renderApp();
+      }
+
+      // Auto-pull latest workspace data from Supabase if connected & autoSync is enabled
+      if (sbClient && sbConfig.autoSync) {
+        await pullAllDataFromSupabase(true);
+      }
     }
 
     if (document.readyState === 'loading') {

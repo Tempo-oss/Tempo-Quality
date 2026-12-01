@@ -85,6 +85,12 @@
         </div>
 
         <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <!-- Force Delete All Data Button -->
+          <button onclick="openForceDeleteModal()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-xs font-bold transition-colors" title="Force Delete All Entered Data">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">Force Delete</span>
+          </button>
+
           <!-- Supabase Cloud Status & Quick Modal Trigger -->
           <button id="supabase-header-btn" onclick="openSupabaseModal()" class="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors" title="Configure Supabase Cloud Sync">
             <span id="supabase-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
@@ -148,6 +154,153 @@
 
     function isExcludedAta(a) {
       return isExcludedPerson(a?.auditorName) || isExcludedPerson(a?.auditedEmployee);
+    }
+
+    // =========================================================================
+    // EXACT FULL-FIELD AUDIT DEDUPLICATION ENGINE
+    // =========================================================================
+    function hashFingerprint(str) {
+      let h1 = 0x811c9dc5, h2 = 0x01000193;
+      const s = String(str || '');
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        h1 ^= c;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= c;
+        h2 = Math.imul(h2, 0x85ebca6b);
+      }
+      return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+    }
+
+    function normalizeAuditText(val) {
+      return cleanMojibake(String(val ?? '')).replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    // Builds a canonical signature across ALL fields of a QA Evaluation
+    function getEvaluationFingerprint(e) {
+      if (!e) return '';
+      const rawConv = String(e.conversationId ?? '').trim();
+      // Ignore synthetic row placeholders (ROW-1, ROW-2...) so identical un-ID'd rows still match
+      const normConv = /^row-\d+$/i.test(rawConv) ? '' : normalizeAuditText(rawConv);
+
+      const normAttrs = (arr) => (Array.isArray(arr) ? arr : [])
+        .map((a) => `${normalizeAuditText(a.key || a.label)}:${normalizeAuditText(a.status)}:${normalizeAuditText(a.comment)}`)
+        .sort()
+        .join('|');
+
+      return [
+        normalizeAuditText(e.sheet),
+        normConv,
+        normalizeAuditText(e.agentName),
+        normalizeAuditText(e.agentEmail),
+        normalizeAuditText(e.takerName),
+        String(e.url ?? '').trim().toLowerCase(),
+        String(e.date ?? '').trim(),
+        normalizeAuditText(e.channel),
+        normalizeAuditText(e.status),
+        normalizeAuditText(e.monitoringType),
+        normalizeAuditText(e.topic),
+        Number(e.score || 0).toFixed(2),
+        normalizeAuditText(e.retained),
+        normAttrs(e.failedAttributes),
+        normAttrs(e.commentedAttributes)
+      ].join('§');
+    }
+
+    function deduplicateEvaluations(list) {
+      const seen = new Set();
+      const unique = [];
+      const removedIds = [];
+      let removedCount = 0;
+
+      for (let i = 0; i < (list || []).length; i++) {
+        const item = list[i];
+        if (!item || isExcludedEvaluation(item)) continue;
+        const fp = getEvaluationFingerprint(item);
+        if (seen.has(fp)) {
+          removedCount++;
+          if (item.id) removedIds.push(item.id);
+          continue;
+        }
+        seen.add(fp);
+        unique.push(item);
+      }
+      return { unique, removedCount, removedIds };
+    }
+
+    // Builds a canonical signature across ALL fields of an ATA Audit
+    function getAtaFingerprint(a) {
+      if (!a) return '';
+      return [
+        normalizeAuditText(a.auditorName),
+        normalizeAuditText(a.auditedEmployee),
+        normalizeAuditText(a.employeeRole),
+        String(a.ticketUrl ?? '').trim().toLowerCase(),
+        Number(a.auditorScore || 0).toFixed(2),
+        Number(a.myScore || 0).toFixed(2),
+        Number(a.numAttributes || 0),
+        normalizeAuditText(a.errorType),
+        a.alignmentScore === null || a.alignmentScore === undefined ? 'null' : Number(a.alignmentScore).toFixed(2),
+        Boolean(a.flagged) ? '1' : '0',
+        normalizeAuditText(a.areaOfConcern),
+        normalizeAuditText(a.feedback),
+        String(a.auditDate ?? '').trim()
+      ].join('§');
+    }
+
+    function deduplicateAtaAudits(list) {
+      const seen = new Set();
+      const unique = [];
+      const removedIds = [];
+      let removedCount = 0;
+
+      for (let i = 0; i < (list || []).length; i++) {
+        const item = list[i];
+        if (!item || isExcludedAta(item)) continue;
+        const fp = getAtaFingerprint(item);
+        if (seen.has(fp)) {
+          removedCount++;
+          if (item.id) removedIds.push(item.id);
+          continue;
+        }
+        seen.add(fp);
+        unique.push(item);
+      }
+      return { unique, removedCount, removedIds };
+    }
+
+    async function deleteDuplicateIdsFromSupabase(table, rawIds) {
+      if (!sbClient || !Array.isArray(rawIds) || !rawIds.length) return;
+      const ws = sbConfig.workspaceId;
+      for (let i = 0; i < rawIds.length; i += 200) {
+        const batch = rawIds.slice(i, i + 200).map((id) => `${ws}::${id}`);
+        try {
+          await sbClient.from(table).delete().in('id', batch);
+        } catch (e) {}
+      }
+    }
+
+    async function deduplicateWorkspaceNow(showFeedback = true) {
+      const evRes = deduplicateEvaluations(appData.rawEvaluations);
+      const ataRes = deduplicateAtaAudits(appData.ataAudits);
+      const totalRemoved = evRes.removedCount + ataRes.removedCount;
+
+      if (totalRemoved > 0) {
+        appData.rawEvaluations = evRes.unique;
+        appData.ataAudits = ataRes.unique;
+        saveState();
+        if (sbClient && sbConfig.autoSync) {
+          if (evRes.removedIds.length) await deleteDuplicateIdsFromSupabase('qa_evaluations', evRes.removedIds);
+          if (ataRes.removedIds.length) await deleteDuplicateIdsFromSupabase('qa_ata_audits', ataRes.removedIds);
+        }
+        renderApp();
+      }
+      if (showFeedback) {
+        showToast(totalRemoved > 0
+          ? `Removed ${totalRemoved.toLocaleString()} exact duplicate audit(s) (${evRes.removedCount} QA, ${ataRes.removedCount} ATA).`
+          : 'No duplicate audits found — every audit record is unique!');
+      }
+      return totalRemoved;
     }
 
     const TEAM_SCHEMAS = {
@@ -292,16 +445,22 @@
     function normalizeLoadedState(parsed) {
       const defaults = createCleanInitialState();
       if (!parsed || typeof parsed !== 'object') return defaults;
+      const dedupedEvals = Array.isArray(parsed.rawEvaluations)
+        ? deduplicateEvaluations(parsed.rawEvaluations).unique
+        : [];
+      const dedupedAta = Array.isArray(parsed.ataAudits)
+        ? deduplicateAtaAudits(parsed.ataAudits).unique
+        : [];
       return {
         ...defaults,
         ...parsed,
         config: { ...defaults.config, ...(parsed.config || {}) },
         teamMembers: Array.isArray(parsed.teamMembers) && parsed.teamMembers.length ? parsed.teamMembers : defaults.teamMembers,
-        rawEvaluations: Array.isArray(parsed.rawEvaluations) ? parsed.rawEvaluations.filter((e) => !isExcludedEvaluation(e)) : [],
+        rawEvaluations: dedupedEvals,
         calibrations: Array.isArray(parsed.calibrations) ? parsed.calibrations : [],
         teamDistribution: Array.isArray(parsed.teamDistribution) ? parsed.teamDistribution : [],
         handledTickets: Array.isArray(parsed.handledTickets) ? parsed.handledTickets : [],
-        ataAudits: Array.isArray(parsed.ataAudits) ? parsed.ataAudits.filter((a) => !isExcludedAta(a)) : [],
+        ataAudits: dedupedAta,
         kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
         triads: Array.isArray(parsed.triads) ? parsed.triads : [],
         agentGroups: Array.isArray(parsed.agentGroups) ? parsed.agentGroups : []
@@ -811,13 +970,17 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
 
         const hasCloudData = Boolean(stateRow?.payload || fetchedEvals.length || fetchedAta.length);
         if (hasCloudData) {
+          const evCheck = deduplicateEvaluations(fetchedEvals);
+          const ataCheck = deduplicateAtaAudits(fetchedAta);
           const merged = normalizeLoadedState({
             ...(stateRow?.payload || appData),
-            rawEvaluations: fetchedEvals,
-            ataAudits: fetchedAta
+            rawEvaluations: evCheck.unique,
+            ataAudits: ataCheck.unique
           });
           appData = merged;
           saveState({ syncMeta: false });
+          if (evCheck.removedIds.length) deleteDuplicateIdsFromSupabase('qa_evaluations', evCheck.removedIds);
+          if (ataCheck.removedIds.length) deleteDuplicateIdsFromSupabase('qa_ata_audits', ataCheck.removedIds);
           renderApp();
         }
 
@@ -992,26 +1155,119 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       showToast('Disconnected from Supabase. Operating in local IndexedDB mode.');
     }
 
-    async function resetCleanWorkspace(includeCloud = false) {
+    async function resetCleanWorkspace(includeCloud = false, wipeAllNamespaces = false) {
+      clearTimeout(window._sbMetaTimer);
       try { localStorage.removeItem(STORAGE_KEY); } catch (err) {}
       await idbClearState();
       if (includeCloud && sbClient) {
         try {
-          await sbClient.from('qa_evaluations').delete().eq('workspace_id', sbConfig.workspaceId);
-          await sbClient.from('qa_ata_audits').delete().eq('workspace_id', sbConfig.workspaceId);
-          await sbClient.from('qa_workspace_state').delete().eq('workspace_id', sbConfig.workspaceId);
-        } catch (e) {}
+          sbStatus.syncing = true;
+          updateSupabaseHeaderIndicator();
+          if (wipeAllNamespaces) {
+            await sbClient.from('qa_evaluations').delete().neq('id', '__force_delete_none__');
+            await sbClient.from('qa_ata_audits').delete().neq('id', '__force_delete_none__');
+            await sbClient.from('qa_workspace_state').delete().neq('workspace_id', '__force_delete_none__');
+          } else {
+            await sbClient.from('qa_evaluations').delete().eq('workspace_id', sbConfig.workspaceId);
+            await sbClient.from('qa_ata_audits').delete().eq('workspace_id', sbConfig.workspaceId);
+            await sbClient.from('qa_workspace_state').delete().eq('workspace_id', sbConfig.workspaceId);
+          }
+          sbStatus.lastSyncedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        } catch (e) {
+          console.warn('Supabase force delete warning:', e);
+        } finally {
+          sbStatus.syncing = false;
+          updateSupabaseHeaderIndicator();
+        }
       }
       appData = createCleanInitialState();
       uiState.tabFilters = {};
       uiState.selectedAgents = [];
       uiState.activeGroupId = '';
       uiState.qaSearch = '';
+      uiState.convModalPage = 1;
+      uiState.ataPage = 1;
+      uiState.ticketsPage = 1;
       saveState({ syncMeta: includeCloud });
       renderApp();
-      showToast(includeCloud ? 'Local & Supabase cloud workspace reset.' : 'Local workspace reset to a clean state.');
+      showToast(includeCloud ? 'All entered data force-deleted from Local Storage & Supabase Cloud!' : 'Local workspace data force-deleted.');
     }
     window.resetCleanWorkspace = resetCleanWorkspace;
+
+    function openForceDeleteModal() {
+      const evalCnt = (appData.rawEvaluations || []).length;
+      const ataCnt = (appData.ataAudits || []).length;
+      const calCnt = (appData.calibrations || []).length;
+      const tktCnt = (appData.handledTickets || []).length;
+      const triadCnt = (appData.triads || []).length;
+      const distCnt = (appData.teamDistribution || []).length;
+      const filledKpis = (appData.kpis || []).filter((k) => k.actual !== '' && k.actual !== null && k.actual !== undefined).length;
+      const totalItems = evalCnt + ataCnt + calCnt + tktCnt + triadCnt + distCnt + filledKpis;
+
+      openModal(`
+        <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border-2 border-rose-200 space-y-4">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h3 class="font-extrabold text-slate-900 text-base">Force Delete All Entered Data</h3>
+                <p class="text-xs text-rose-600 font-semibold">Permanent Irreversible Action</p>
+              </div>
+            </div>
+            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+
+          <p class="text-xs text-slate-600 leading-relaxed">
+            This will immediately wipe <strong>${totalItems.toLocaleString()}</strong> entered records across the entire tool and reset all dashboards to zero:
+          </p>
+
+          <div class="grid grid-cols-2 gap-2 p-3 rounded-xl bg-rose-50/70 border border-rose-200 text-xs">
+            <div class="flex justify-between"><span>QA Evaluations:</span><strong class="text-rose-700">${evalCnt.toLocaleString()}</strong></div>
+            <div class="flex justify-between"><span>ATA Audits:</span><strong class="text-rose-700">${ataCnt.toLocaleString()}</strong></div>
+            <div class="flex justify-between"><span>Calibrations:</span><strong class="text-rose-700">${calCnt.toLocaleString()}</strong></div>
+            <div class="flex justify-between"><span>Handled Tickets:</span><strong class="text-rose-700">${tktCnt.toLocaleString()}</strong></div>
+            <div class="flex justify-between"><span>Triads &amp; Plans:</span><strong class="text-rose-700">${(triadCnt + distCnt).toLocaleString()}</strong></div>
+            <div class="flex justify-between"><span>Submitted KPIs:</span><strong class="text-rose-700">${filledKpis.toLocaleString()}</strong></div>
+          </div>
+
+          ${sbStatus.connected ? `
+            <label class="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs cursor-pointer">
+              <input id="fd-include-cloud" type="checkbox" checked class="mt-0.5 rounded border-slate-300 text-rose-600" />
+              <div>
+                <strong class="text-slate-900 block">Also Force Delete from Supabase Cloud Database</strong>
+                <span class="text-slate-500 text-[11px]">Wipes all tables in <code>wqsazylaaawhjmznrhbk.supabase.co</code> so deleted data does not reappear on refresh.</span>
+              </div>
+            </label>
+          ` : ''}
+
+          <div class="flex items-center justify-end gap-2 pt-2">
+            <button id="fd-cancel-btn" type="button" onclick="closeModal()" class="px-4 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700">Cancel</button>
+            <button id="fd-confirm-btn" type="button" onclick="executeForceDeleteAllData()" class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Yes, Force Delete Everything
+            </button>
+          </div>
+        </div>`);
+    }
+    window.openForceDeleteModal = openForceDeleteModal;
+
+    async function executeForceDeleteAllData() {
+      const btn = document.getElementById('fd-confirm-btn');
+      const cancelBtn = document.getElementById('fd-cancel-btn');
+      const includeCloudEl = document.getElementById('fd-include-cloud');
+      const wipeCloud = sbStatus.connected ? (includeCloudEl ? includeCloudEl.checked : true) : false;
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span>Force Deleting All Data...</span>';
+      }
+      if (cancelBtn) cancelBtn.disabled = true;
+
+      await resetCleanWorkspace(wipeCloud, true);
+      closeModal();
+    }
+    window.executeForceDeleteAllData = executeForceDeleteAllData;
 
     let appData = loadLegacyLocalStorageState();
 
@@ -1763,43 +2019,11 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                 <i data-lucide="upload" class="w-3.5 h-3.5"></i> Bulk Upload (Up to 10k)
               </button>
               <button onclick="openLogEvalModal()" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700">+ Log Evaluation</button>
+              <button onclick="deduplicateWorkspaceNow(true)" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700" title="Remove exact duplicate audits where all fields match">Deduplicate</button>
               <button onclick="copyFilteredAttrComments()" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700">Copy Comments</button>
               <button onclick="openDownloadReportModal()" class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Download Report</button>
-            </div>
-          </div>
-
-          <!-- PDF Summary Independent Time Period Bar -->
-          <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-xs font-bold text-slate-600">PDF Summary Period:</span>
-              <select onchange="uiState.pdfPeriodMode=this.value; uiState.pdfPeriodValue=''; renderQaDashboard()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-semibold">
-                <option value="All" ${uiState.pdfPeriodMode==='All'?'selected':''}>PDF: All Dates</option>
-                <option value="Month" ${uiState.pdfPeriodMode==='Month'?'selected':''}>PDF: Month</option>
-                <option value="Week" ${uiState.pdfPeriodMode==='Week'?'selected':''}>PDF: Week</option>
-                <option value="Custom" ${uiState.pdfPeriodMode==='Custom'?'selected':''}>PDF: Custom Range</option>
-                <option value="CurrentFilter" ${uiState.pdfPeriodMode==='CurrentFilter'?'selected':''}>PDF: Match QA Filter</option>
-              </select>
-              ${uiState.pdfPeriodMode === 'Month' ? `
-                <select onchange="uiState.pdfPeriodValue=this.value" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white">
-                  <option value="">Select Month...</option>
-                  ${allMonths.map((m) => `<option value="${m}" ${uiState.pdfPeriodValue===m?'selected':''}>${m}</option>`).join('')}
-                </select>` : ''}
-              ${uiState.pdfPeriodMode === 'Week' ? `
-                <select onchange="uiState.pdfPeriodValue=this.value" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white">
-                  <option value="">Select Week...</option>
-                  ${allWeeks.map((w) => `<option value="${w}" ${uiState.pdfPeriodValue===w?'selected':''}>${w}</option>`).join('')}
-                </select>` : ''}
-              ${uiState.pdfPeriodMode === 'Custom' ? `
-                <input type="date" value="${esc(uiState.pdfDateStart)}" onchange="uiState.pdfDateStart=this.value" class="text-xs border border-slate-200 rounded-lg px-2 py-1 bg-white" />
-                <span class="text-xs text-slate-400">to</span>
-                <input type="date" value="${esc(uiState.pdfDateEnd)}" onchange="uiState.pdfDateEnd=this.value" class="text-xs border border-slate-200 rounded-lg px-2 py-1 bg-white" />` : ''}
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button onclick="triggerQaDashboardPdfSummary()" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
-                <i data-lucide="file-text" class="w-3.5 h-3.5"></i> Team PDF Summary (with Charts)
-              </button>
-              <button onclick="openEmailPdfSummaryModal()" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
-                <i data-lucide="mail" class="w-3.5 h-3.5"></i> Email PDF Summary
+              <button onclick="openForceDeleteModal()" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm" title="Permanently wipe all entered data">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Force Delete All
               </button>
             </div>
           </div>
@@ -2674,8 +2898,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
 
         const readCell = (row, idx) => (idx >= 0 && row[idx] !== undefined && row[idx] !== '') ? cleanMojibake(row[idx]) : '';
 
-        const imported = [];
-        const batchTs = Date.now();
+        const importedRaw = [];
 
         for (let r = 1; r <= maxRowsToRead; r++) {
           const row = matrix[r];
@@ -2702,13 +2925,8 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                 else if (hasComm) commentedAttributes.push({ key: ac.key, label: ac.label, comp: ac.comp, status: val || 'Yes', isFailed: false, comment: comm });
               }
 
-              // Deterministic ID when Conversation_ID exists in dedupe mode
-              const stableId = (mode === 'dedupe' && convId)
-                ? `ev-${sheet}-${convId.replace(/[^a-zA-Z0-9_-]/g, '')}`
-                : `ev-${batchTs}-${r}`;
-
               const rec = {
-                id: stableId,
+                id: '',
                 sheet,
                 conversationId: convId || `ROW-${r}`,
                 agentName: agentName || 'Unknown Agent',
@@ -2725,7 +2943,12 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                 failedAttributes,
                 commentedAttributes
               };
-              if (!isExcludedEvaluation(rec)) imported.push(rec);
+              const fp = getEvaluationFingerprint(rec);
+              rec.id = (mode === 'dedupe' && convId)
+                ? `ev-${sheet}-${convId.replace(/[^a-zA-Z0-9_-]/g, '')}`
+                : `ev-fp-${hashFingerprint(fp)}`;
+
+              if (!isExcludedEvaluation(rec)) importedRaw.push(rec);
             }
           }
 
@@ -2736,10 +2959,18 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           }
         }
 
+        // First deduplicate within the uploaded batch itself when all fields match
+        const batchDedup = deduplicateEvaluations(importedRaw);
+        const imported = batchDedup.unique;
+        let exactDupesRemoved = batchDedup.removedCount;
+        let combinedList = [];
+
         if (mode === 'replace') {
-          appData.rawEvaluations = appData.rawEvaluations.filter((e) => e.sheet !== sheet);
+          const otherSheets = appData.rawEvaluations.filter((e) => e.sheet !== sheet);
           if (sbClient && sbConfig.autoSync) await clearSupabaseSheetEvaluations(sheet);
-          appData.rawEvaluations = [...imported, ...appData.rawEvaluations];
+          const mergedDedup = deduplicateEvaluations([...imported, ...otherSheets]);
+          exactDupesRemoved += mergedDedup.removedCount;
+          combinedList = mergedDedup.unique;
         } else if (mode === 'dedupe') {
           const map = new Map();
           appData.rawEvaluations.forEach((e) => {
@@ -2751,17 +2982,34 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
             if (map.has(k)) e.id = map.get(k).id;
             map.set(k, e);
           });
-          appData.rawEvaluations = Array.from(map.values());
+          const mergedDedup = deduplicateEvaluations(Array.from(map.values()));
+          exactDupesRemoved += mergedDedup.removedCount;
+          combinedList = mergedDedup.unique;
         } else {
-          appData.rawEvaluations = [...imported, ...appData.rawEvaluations];
+          // Keep existing records first so already-stored audits aren't duplicated
+          const existingFingerprints = new Set(appData.rawEvaluations.map((e) => getEvaluationFingerprint(e)));
+          const trulyNew = [];
+          for (let i = 0; i < imported.length; i++) {
+            const fp = getEvaluationFingerprint(imported[i]);
+            if (existingFingerprints.has(fp)) {
+              exactDupesRemoved++;
+            } else {
+              existingFingerprints.add(fp);
+              trulyNew.push(imported[i]);
+            }
+          }
+          combinedList = [...trulyNew, ...appData.rawEvaluations];
+          imported.length = 0;
+          imported.push(...trulyNew);
         }
 
+        appData.rawEvaluations = combinedList;
         uiState.selectedAgents = [];
         uiState.qaDataset = 'Combined';
         uiState.mtdTeam = sheet;
         saveState();
 
-        // Sync to Supabase in 500-row batches if connected
+        // Sync unique new/updated rows to Supabase in 500-row batches if connected
         if (sbClient && sbConfig.autoSync && imported.length > 0) {
           const sbRes = await upsertEvaluationsToSupabase(imported, (done, tot) => {
             const pct = 50 + (done / tot) * 50;
@@ -2774,7 +3022,8 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
 
         closeModal();
         renderQaDashboard();
-        showToast(`Imported ${imported.length.toLocaleString()} ${schema.label} audits${cappedNotice}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
+        const dupeNote = exactDupesRemoved > 0 ? ` (${exactDupesRemoved.toLocaleString()} exact duplicate${exactDupesRemoved === 1 ? '' : 's'} removed)` : '';
+        showToast(`Imported ${imported.length.toLocaleString()} unique ${schema.label} audits${dupeNote}${cappedNotice}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
       };
 
       if (fileInput && fileInput.files && fileInput.files[0]) {
@@ -2832,7 +3081,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
     function handleLogEvalSubmit(e) {
       e.preventDefault();
       const rec = {
-        id: 'ev-' + Date.now(),
+        id: '',
         sheet: document.getElementById('le-sheet').value,
         conversationId: 'MAN-' + Math.floor(1000 + Math.random() * 9000),
         agentName: document.getElementById('le-agent').value.trim(),
@@ -2846,6 +3095,17 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         failedAttributes: [],
         commentedAttributes: []
       };
+      // Check exact match ignoring synthetic MAN- conversation ID
+      const checkCandidate = { ...rec, conversationId: '' };
+      const candidateFp = getEvaluationFingerprint(checkCandidate);
+      const isDupe = appData.rawEvaluations.some((existing) => {
+        const exCopy = { ...existing, conversationId: /^MAN-\d+$/i.test(existing.conversationId || '') ? '' : existing.conversationId };
+        return getEvaluationFingerprint(exCopy) === candidateFp;
+      });
+      if (isDupe) {
+        return showToast('Duplicate audit skipped — an identical evaluation already exists!', 'warning');
+      }
+      rec.id = `ev-fp-${hashFingerprint(getEvaluationFingerprint(rec))}`;
       if (!isExcludedEvaluation(rec)) {
         appData.rawEvaluations.unshift(rec);
         if (sbClient && sbConfig.autoSync) upsertEvaluationsToSupabase([rec]);
@@ -3436,17 +3696,31 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
     }
 
     // =========================================================================
-    // EMAIL PDF SUMMARY ENGINE (Direct EmailJS / Webhook API + Gmail/Outlook/Mailto + Rich HTML Copy)
+    // EMAIL PDF SUMMARY ENGINE (Sender: Mohamed.abdelmagid@tempo.fit -> Free-Text Recipient)
     // =========================================================================
     const EMAIL_CFG_STORAGE_KEY = 'qa_ops_email_cfg_v1';
+    const DEFAULT_SENDER_EMAIL = 'Mohamed.abdelmagid@tempo.fit';
+    const DEFAULT_SENDER_NAME = 'Mohamed Abdelmagid';
 
     function loadEmailSummaryConfig() {
       try {
         const raw = localStorage.getItem(EMAIL_CFG_STORAGE_KEY);
-        if (raw) return JSON.parse(raw);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return {
+            from: DEFAULT_SENDER_EMAIL,
+            cc: parsed.cc || '',
+            provider: parsed.provider || 'emailjs',
+            emailjsServiceId: parsed.emailjsServiceId || '',
+            emailjsTemplateId: parsed.emailjsTemplateId || '',
+            emailjsPublicKey: parsed.emailjsPublicKey || '',
+            webhookUrl: parsed.webhookUrl || '',
+            showApiSettings: Boolean(parsed.showApiSettings)
+          };
+        }
       } catch (e) {}
       return {
-        to: appData.teamMembers.map((m) => m.email).filter(Boolean).join(', '),
+        from: DEFAULT_SENDER_EMAIL,
         cc: '',
         provider: 'emailjs', // emailjs | webhook
         emailjsServiceId: '',
@@ -3459,7 +3733,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
 
     function saveEmailSummaryConfig(patch) {
       const cur = loadEmailSummaryConfig();
-      const next = { ...cur, ...patch };
+      const next = { ...cur, ...patch, from: DEFAULT_SENDER_EMAIL };
       try { localStorage.setItem(EMAIL_CFG_STORAGE_KEY, JSON.stringify(next)); } catch (e) {}
       return next;
     }
@@ -3476,7 +3750,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         .join('\n') || '  • Zero failed attributes recorded';
 
       return [
-        `Hi Team,`,
+        `Hi,`,
         ``,
         `Please find the QA Team Performance & Error Breakdown Summary for ${periodLabel} (Months covered: ${stats.monthsSpanText}).`,
         ``,
@@ -3499,8 +3773,16 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         `Note: The full Executive PDF Summary (with high-resolution charts breakdown) has been generated from QA Ops Central.`,
         ``,
         `Best regards,`,
-        `QA Operations Team`
+        `${DEFAULT_SENDER_NAME}`,
+        `${DEFAULT_SENDER_EMAIL}`
       ].join('\n');
+    }
+
+    function parseFreeTextEmails(rawStr) {
+      return String(rawStr || '')
+        .split(/[,;\s]+/)
+        .map((s) => s.trim())
+        .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
     }
 
     function openEmailPdfSummaryModal(
@@ -3558,6 +3840,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         topGlobalAttrs
       });
 
+      const preservedTo = window._pendingFreeTextTo || '';
       window._activeEmailModalState = { mode, start, end, periodVal };
 
       openModal(`
@@ -3569,17 +3852,17 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
               </div>
               <div>
                 <h3 class="font-bold text-slate-900 text-base">Send Email — Executive PDF Summary</h3>
-                <p class="text-xs text-slate-500">Period: <strong>${esc(periodLabel)}</strong> • ${rows.length.toLocaleString()} audits • Includes Cross-Role Agent Score &amp; Team Breakdowns</p>
+                <p class="text-xs text-slate-500">From: <strong class="text-indigo-700">${esc(DEFAULT_SENDER_EMAIL)}</strong> • Period: <strong>${esc(periodLabel)}</strong> (${rows.length.toLocaleString()} audits)</p>
               </div>
             </div>
-            <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
+            <button onclick="window._pendingFreeTextTo=''; closeModal()" class="p-1.5 rounded-lg hover:bg-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
 
           <div class="p-5 overflow-y-auto space-y-4 flex-1">
             <!-- Summary Period Selector -->
             <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-2">
               <span class="text-xs font-bold text-slate-700">Report Period:</span>
-              <select onchange="uiState.pdfPeriodMode=this.value; uiState.pdfPeriodValue=''; openEmailPdfSummaryModal(this.value, uiState.pdfDateStart, uiState.pdfDateEnd, '')" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-semibold">
+              <select onchange="window._pendingFreeTextTo=document.getElementById('em-to')?.value||''; uiState.pdfPeriodMode=this.value; uiState.pdfPeriodValue=''; openEmailPdfSummaryModal(this.value, uiState.pdfDateStart, uiState.pdfDateEnd, '')" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-semibold">
                 <option value="All" ${mode==='All'?'selected':''}>All Dates</option>
                 <option value="Month" ${mode==='Month'?'selected':''}>By Month</option>
                 <option value="Week" ${mode==='Week'?'selected':''}>By Week</option>
@@ -3587,40 +3870,50 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                 <option value="CurrentFilter" ${mode==='CurrentFilter'?'selected':''}>Match Active QA Filter</option>
               </select>
               ${mode === 'Month' ? `
-                <select onchange="uiState.pdfPeriodValue=this.value; openEmailPdfSummaryModal('Month','','',this.value)" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+                <select onchange="window._pendingFreeTextTo=document.getElementById('em-to')?.value||''; uiState.pdfPeriodValue=this.value; openEmailPdfSummaryModal('Month','','',this.value)" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
                   <option value="">Select Month...</option>
                   ${allMonths.map((m) => `<option value="${m}" ${periodVal===m?'selected':''}>${m}</option>`).join('')}
                 </select>` : ''}
               ${mode === 'Week' ? `
-                <select onchange="uiState.pdfPeriodValue=this.value; openEmailPdfSummaryModal('Week','','',this.value)" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+                <select onchange="window._pendingFreeTextTo=document.getElementById('em-to')?.value||''; uiState.pdfPeriodValue=this.value; openEmailPdfSummaryModal('Week','','',this.value)" class="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
                   <option value="">Select Week...</option>
                   ${allWeeks.map((w) => `<option value="${w}" ${periodVal===w?'selected':''}>${w}</option>`).join('')}
                 </select>` : ''}
               ${mode === 'Custom' ? `
-                <input type="date" value="${esc(start)}" onchange="uiState.pdfDateStart=this.value; openEmailPdfSummaryModal('Custom',this.value,uiState.pdfDateEnd,'')" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white" />
+                <input type="date" value="${esc(start)}" onchange="window._pendingFreeTextTo=document.getElementById('em-to')?.value||''; uiState.pdfDateStart=this.value; openEmailPdfSummaryModal('Custom',this.value,uiState.pdfDateEnd,'')" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white" />
                 <span class="text-xs text-slate-400">to</span>
-                <input type="date" value="${esc(end)}" onchange="uiState.pdfDateEnd=this.value; openEmailPdfSummaryModal('Custom',uiState.pdfDateStart,this.value,'')" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white" />` : ''}
+                <input type="date" value="${esc(end)}" onchange="window._pendingFreeTextTo=document.getElementById('em-to')?.value||''; uiState.pdfDateEnd=this.value; openEmailPdfSummaryModal('Custom',uiState.pdfDateStart,this.value,'')" class="text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white" />` : ''}
               <button type="button" onclick="generateExecutiveTeamPdf('${esc(mode)}','${esc(start)}','${esc(end)}','${esc(periodVal)}')" class="ml-auto px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5">
                 <i data-lucide="printer" class="w-3.5 h-3.5"></i> Open Printable PDF to Attach
               </button>
             </div>
 
-            <!-- Recipients & Quick Chips -->
+            <!-- Sender (Locked to Mohamed.abdelmagid@tempo.fit) & Free-Text Recipient Input -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div class="sm:col-span-2">
-                <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
-                  <label class="text-xs font-bold text-slate-700">To (Comma-separated emails) *</label>
-                  <div class="flex flex-wrap gap-1">
-                    ${appData.teamMembers.filter((m) => m.email).map((m) => `
-                      <button type="button" onclick="appendRecipientEmail('${esc(m.email)}')" class="px-2 py-0.5 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold border border-indigo-200">+ ${esc(m.name)}</button>
-                    `).join('')}
-                  </div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">From (Sender Account)</label>
+                <div class="flex items-center justify-between rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
+                  <span class="font-bold text-indigo-950 font-mono">${esc(DEFAULT_SENDER_EMAIL)}</span>
+                  <span class="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">Default Sender</span>
                 </div>
-                <input id="em-to" type="text" value="${esc(cfg.to)}" oninput="saveEmailSummaryConfig({to:this.value})" placeholder="manager@tempo.fit, qa-team@tempo.fit" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
               </div>
+
+              <div class="sm:col-span-2">
+                <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
+                  <label for="em-to" class="text-xs font-bold text-slate-900">To (Type Recipient Email Address) *</label>
+                  <span class="text-[11px] text-slate-500">Free text — enter one or multiple emails separated by commas</span>
+                </div>
+                <div class="flex gap-2">
+                  <input id="em-to" type="text" value="${esc(preservedTo)}" onkeydown="if(event.key==='Enter'){event.preventDefault(); handlePrimarySendEmail();}" placeholder="Type email address here (e.g. name@tempo.fit)..." class="flex-1 rounded-lg border-2 border-indigo-300 focus:border-indigo-600 focus:outline-none px-3 py-2 text-xs font-medium" />
+                  <button type="button" onclick="handlePrimarySendEmail()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm shrink-0">
+                    <i data-lucide="send" class="w-3.5 h-3.5"></i> Send Email
+                  </button>
+                </div>
+              </div>
+
               <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">CC (Optional)</label>
-                <input id="em-cc" type="text" value="${esc(cfg.cc)}" oninput="saveEmailSummaryConfig({cc:this.value})" placeholder="director@tempo.fit" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                <label class="block text-xs font-bold text-slate-700 mb-1">CC (Optional Free Text)</label>
+                <input id="em-cc" type="text" value="${esc(cfg.cc)}" oninput="saveEmailSummaryConfig({cc:this.value})" placeholder="Optional CC email..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
               </div>
               <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">Subject *</label>
@@ -3637,26 +3930,26 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                   Also open PDF window so I can attach the PDF file
                 </label>
               </div>
-              <textarea id="em-body" rows="8" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono leading-relaxed">${esc(bodyDefault)}</textarea>
+              <textarea id="em-body" rows="7" class="w-full rounded-xl border border-slate-300 p-3 text-xs font-mono leading-relaxed">${esc(bodyDefault)}</textarea>
             </div>
 
             <!-- Quick Mail Client & Rich HTML Copy Actions -->
             <div class="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-xs font-bold text-indigo-950">Instant Send via Your Email Client:</span>
+                <span class="text-xs font-bold text-indigo-950">Send from ${esc(DEFAULT_SENDER_EMAIL)} via Mail Client:</span>
                 <button type="button" onclick="copyRichHtmlEmailReport()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center gap-1.5 shadow-2xs">
                   <i data-lucide="clipboard-check" class="w-3.5 h-3.5"></i> Copy Rich HTML Report (With Charts)
                 </button>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button type="button" onclick="launchEmailClientCompose('gmail')" class="py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
-                  <i data-lucide="send" class="w-3.5 h-3.5"></i> Compose in Gmail Web
+                  <i data-lucide="send" class="w-3.5 h-3.5"></i> Gmail (${esc(DEFAULT_SENDER_EMAIL.split('@')[0])})
                 </button>
                 <button type="button" onclick="launchEmailClientCompose('outlook')" class="py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
-                  <i data-lucide="send" class="w-3.5 h-3.5"></i> Compose in Outlook Web
+                  <i data-lucide="send" class="w-3.5 h-3.5"></i> Outlook Web
                 </button>
                 <button type="button" onclick="launchEmailClientCompose('mailto')" class="py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
-                  <i data-lucide="mail" class="w-3.5 h-3.5"></i> Open Default Mail App
+                  <i data-lucide="mail" class="w-3.5 h-3.5"></i> Default Mail App
                 </button>
               </div>
             </div>
@@ -3664,13 +3957,13 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
             <!-- Automated Direct Cloud Email API (EmailJS or Webhook) -->
             <div class="border border-slate-200 rounded-xl overflow-hidden">
               <button type="button" onclick="const el=document.getElementById('em-api-panel'); el.classList.toggle('hidden');" class="w-full px-4 py-2.5 bg-slate-50 hover:bg-slate-100 flex items-center justify-between text-xs font-bold text-slate-700">
-                <span class="flex items-center gap-2"><i data-lucide="zap" class="w-3.5 h-3.5 text-emerald-600"></i> Direct Automated Email API (EmailJS / Webhook / Make / Zapier)</span>
+                <span class="flex items-center gap-2"><i data-lucide="zap" class="w-3.5 h-3.5 text-emerald-600"></i> Direct Automated Email API (Sends from ${esc(DEFAULT_SENDER_EMAIL)})</span>
                 <span class="text-[11px] text-indigo-600">Configure / Send Directly ▾</span>
               </button>
               <div id="em-api-panel" class="${cfg.emailjsServiceId || cfg.webhookUrl ? '' : 'hidden'} p-4 space-y-3 bg-white border-t border-slate-200">
                 <div class="flex gap-2">
                   <select id="em-provider" onchange="saveEmailSummaryConfig({provider:this.value}); toggleEmailApiFields()" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-slate-50">
-                    <option value="emailjs" ${cfg.provider==='emailjs'?'selected':''}>EmailJS REST API (Sends HTML + Charts directly)</option>
+                    <option value="emailjs" ${cfg.provider==='emailjs'?'selected':''}>EmailJS REST API (Connected to ${esc(DEFAULT_SENDER_EMAIL)})</option>
                     <option value="webhook" ${cfg.provider==='webhook'?'selected':''}>Custom Webhook / Supabase Edge Function URL</option>
                   </select>
                 </div>
@@ -3683,7 +3976,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
                   <input id="em-webhook-url" type="url" value="${esc(cfg.webhookUrl)}" oninput="saveEmailSummaryConfig({webhookUrl:this.value})" placeholder="https://hook.eu1.make.com/... or Supabase Function URL" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono" />
                 </div>
                 <div class="flex items-center justify-between pt-1">
-                  <span id="em-api-status" class="text-[11px] text-slate-500">Sends full HTML report with embedded PNG charts &amp; KPI breakdown.</span>
+                  <span id="em-api-status" class="text-[11px] text-slate-500">From: ${esc(DEFAULT_SENDER_EMAIL)} → Sends full HTML report + charts.</span>
                   <button id="em-direct-send-btn" type="button" onclick="sendDirectApiEmailSummary()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
                     <i data-lucide="send" class="w-3.5 h-3.5"></i> Send Automated Email Now
                   </button>
@@ -3692,6 +3985,11 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
             </div>
           </div>
         </div>`);
+
+      setTimeout(() => {
+        const toInput = document.getElementById('em-to');
+        if (toInput) toInput.focus();
+      }, 60);
     }
 
     function toggleEmailApiFields() {
@@ -3700,26 +3998,32 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       document.getElementById('em-webhook-fields')?.classList.toggle('hidden', p !== 'webhook');
     }
 
-    function appendRecipientEmail(email) {
-      const el = document.getElementById('em-to');
-      if (!el) return;
-      const parts = el.value.split(',').map((s) => s.trim()).filter(Boolean);
-      if (!parts.some((p) => p.toLowerCase() === email.toLowerCase())) {
-        parts.push(email);
-        el.value = parts.join(', ');
-        saveEmailSummaryConfig({ to: el.value });
+    // Primary "Send Email" button: uses Direct API if configured, otherwise launches Gmail under Mohamed.abdelmagid@tempo.fit
+    function handlePrimarySendEmail() {
+      const cfg = loadEmailSummaryConfig();
+      const hasEmailJs = Boolean(cfg.emailjsServiceId && cfg.emailjsTemplateId && cfg.emailjsPublicKey);
+      const hasWebhook = Boolean(cfg.webhookUrl);
+      if ((cfg.provider === 'emailjs' && hasEmailJs) || (cfg.provider === 'webhook' && hasWebhook)) {
+        sendDirectApiEmailSummary();
+      } else {
+        launchEmailClientCompose('gmail');
       }
     }
 
     function launchEmailClientCompose(targetClient) {
-      const to = (document.getElementById('em-to')?.value || '').trim();
+      const rawTo = (document.getElementById('em-to')?.value || '').trim();
+      const validEmails = parseFreeTextEmails(rawTo);
       const cc = (document.getElementById('em-cc')?.value || '').trim();
       const subject = (document.getElementById('em-subject')?.value || '').trim();
       const body = (document.getElementById('em-body')?.value || '').trim();
       const alsoOpenPdf = Boolean(document.getElementById('em-auto-open-pdf')?.checked);
 
-      if (!to) return showToast('Please enter at least one recipient email address in To.', 'warning');
-      saveEmailSummaryConfig({ to, cc });
+      if (!validEmails.length) {
+        document.getElementById('em-to')?.focus();
+        return showToast('Please type a valid recipient email address in To.', 'warning');
+      }
+      const toFormatted = validEmails.join(', ');
+      saveEmailSummaryConfig({ cc });
 
       if (alsoOpenPdf && window._activeEmailModalState) {
         const st = window._activeEmailModalState;
@@ -3727,16 +4031,18 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       }
 
       if (targetClient === 'gmail') {
-        const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        // authuser forces Gmail Web to compose specifically from Mohamed.abdelmagid@tempo.fit
+        const gmailUrl = `https://mail.google.com/mail/u/?authuser=${encodeURIComponent(DEFAULT_SENDER_EMAIL)}&view=cm&fs=1&to=${encodeURIComponent(toFormatted)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
         window.open(gmailUrl, '_blank');
       } else if (targetClient === 'outlook') {
-        const outlookUrl = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        const outlookUrl = `https://outlook.office.com/mail/deeplink/compose?login_hint=${encodeURIComponent(DEFAULT_SENDER_EMAIL)}&to=${encodeURIComponent(toFormatted)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
         window.open(outlookUrl, '_blank');
       } else {
-        const mailtoUrl = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&body=${encodeURIComponent(body)}`;
+        const mailtoUrl = `mailto:${encodeURIComponent(toFormatted)}?subject=${encodeURIComponent(subject)}${cc ? `&cc=${encodeURIComponent(cc)}` : ''}&body=${encodeURIComponent(body)}`;
         window.location.href = mailtoUrl;
       }
-      showToast('Email draft opened! Attach the generated PDF if desired.');
+      window._pendingFreeTextTo = '';
+      showToast(`Email draft opened from ${DEFAULT_SENDER_EMAIL} to ${toFormatted}!`);
     }
 
     async function copyRichHtmlEmailReport() {
@@ -3751,7 +4057,6 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           return;
         }
       } catch (e) {}
-      // Fallback via hidden contenteditable container for iframe compatibility
       const holder = document.createElement('div');
       holder.contentEditable = 'true';
       holder.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
@@ -3773,7 +4078,8 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
     }
 
     async function sendDirectApiEmailSummary() {
-      const to = (document.getElementById('em-to')?.value || '').trim();
+      const rawTo = (document.getElementById('em-to')?.value || '').trim();
+      const validEmails = parseFreeTextEmails(rawTo);
       const cc = (document.getElementById('em-cc')?.value || '').trim();
       const subject = (document.getElementById('em-subject')?.value || '').trim();
       const textBody = (document.getElementById('em-body')?.value || '').trim();
@@ -3781,7 +4087,11 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       const statusEl = document.getElementById('em-api-status');
       const btn = document.getElementById('em-direct-send-btn');
 
-      if (!to) return showToast('Please enter at least one recipient email in To.', 'warning');
+      if (!validEmails.length) {
+        document.getElementById('em-to')?.focus();
+        return showToast('Please type a valid recipient email address in To.', 'warning');
+      }
+      const to = validEmails.join(', ');
 
       const st = window._activeEmailModalState || { mode: 'All', start: '', end: '', periodVal: '' };
       if (btn) btn.disabled = true;
@@ -3796,10 +4106,10 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           const templateId = (document.getElementById('em-ejs-template')?.value || '').trim();
           const publicKey = (document.getElementById('em-ejs-key')?.value || '').trim();
           if (!serviceId || !templateId || !publicKey) {
-            throw new Error('Enter your EmailJS Service ID, Template ID, and Public Key first.');
+            throw new Error(`Connect ${DEFAULT_SENDER_EMAIL} in EmailJS and enter Service ID, Template ID, and Public Key.`);
           }
-          saveEmailSummaryConfig({ to, cc, provider, emailjsServiceId: serviceId, emailjsTemplateId: templateId, emailjsPublicKey: publicKey });
-          if (statusEl) statusEl.textContent = 'Dispatching email via EmailJS...';
+          saveEmailSummaryConfig({ cc, provider, emailjsServiceId: serviceId, emailjsTemplateId: templateId, emailjsPublicKey: publicKey });
+          if (statusEl) statusEl.textContent = `Sending from ${DEFAULT_SENDER_EMAIL} to ${to}...`;
           const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -3808,6 +4118,9 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
               template_id: templateId,
               user_id: publicKey,
               template_params: {
+                from_email: DEFAULT_SENDER_EMAIL,
+                from_name: DEFAULT_SENDER_NAME,
+                reply_to: DEFAULT_SENDER_EMAIL,
                 to_email: to,
                 cc_email: cc,
                 subject,
@@ -3823,12 +4136,15 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         } else {
           const webhookUrl = (document.getElementById('em-webhook-url')?.value || '').trim();
           if (!webhookUrl) throw new Error('Enter your Webhook or Supabase Edge Function URL first.');
-          saveEmailSummaryConfig({ to, cc, provider, webhookUrl });
-          if (statusEl) statusEl.textContent = 'Posting HTML & Chart summary to webhook...';
+          saveEmailSummaryConfig({ cc, provider, webhookUrl });
+          if (statusEl) statusEl.textContent = `Sending from ${DEFAULT_SENDER_EMAIL} to ${to}...`;
           const res = await fetch(webhookUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+              from: DEFAULT_SENDER_EMAIL,
+              fromName: DEFAULT_SENDER_NAME,
+              replyTo: DEFAULT_SENDER_EMAIL,
               to,
               cc,
               subject,
@@ -3842,8 +4158,9 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           if (!res.ok) throw new Error(`Webhook responded with status ${res.status}`);
         }
 
-        if (statusEl) statusEl.textContent = `Sent successfully to ${to} at ${new Date().toLocaleTimeString()}!`;
-        showToast(`PDF Summary emailed successfully to ${to}!`);
+        window._pendingFreeTextTo = '';
+        if (statusEl) statusEl.textContent = `Sent from ${DEFAULT_SENDER_EMAIL} to ${to} at ${new Date().toLocaleTimeString()}!`;
+        showToast(`PDF Summary sent from ${DEFAULT_SENDER_EMAIL} to ${to}!`);
       } catch (err) {
         if (statusEl) statusEl.textContent = `Error: ${err.message}`;
         showToast(err.message, 'error');
@@ -4036,7 +4353,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       const calc = calculateAtaAlignment(numAttr, errType);
       const auditDate = document.getElementById('ata-date').value;
       const rec = {
-        id: 'ata-' + Date.now(),
+        id: '',
         auditorName: document.getElementById('ata-auditor').value,
         auditedEmployee: document.getElementById('ata-emp').value.trim(),
         employeeRole: document.getElementById('ata-role').value,
@@ -4052,6 +4369,11 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
         auditDate,
         week: getIsoWeek(auditDate)
       };
+      const fp = getAtaFingerprint(rec);
+      if (appData.ataAudits.some((existing) => getAtaFingerprint(existing) === fp)) {
+        return showToast('Duplicate ATA audit skipped — an identical record already exists!', 'warning');
+      }
+      rec.id = `ata-fp-${hashFingerprint(fp)}`;
       if (!isExcludedAta(rec)) {
         appData.ataAudits.unshift(rec);
         if (sbClient && sbConfig.autoSync) upsertAtaToSupabase([rec]);
@@ -4159,7 +4481,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
           const alignScore = parseFloat(String(row[idx.align] || '100').replace('%', ''));
           const dStr = parseSafeDate(row[idx.date]);
           const rec = {
-            id: `ata-b-${batchTs}-${importedAll.length + 1}`,
+            id: '',
             auditorName: roleMap === 'auditor' ? (sectionName || otherName) : otherName,
             auditedEmployee: roleMap === 'audited' ? (sectionName || 'QA Member') : otherName,
             employeeRole: 'QA Team Member',
@@ -4175,6 +4497,7 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
             auditDate: dStr || new Date().toISOString().slice(0, 10),
             week: getIsoWeek(dStr)
           };
+          rec.id = `ata-fp-${hashFingerprint(getAtaFingerprint(rec))}`;
           if (!isExcludedAta(rec)) importedAll.push(rec);
 
           if (r % PARSE_CHUNK_SIZE === 0) {
@@ -4185,17 +4508,33 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
       };
 
       const finalizeAtaImport = async () => {
-        appData.ataAudits = [...importedAll, ...appData.ataAudits];
+        const batchDedup = deduplicateAtaAudits(importedAll);
+        const existingSet = new Set(appData.ataAudits.map((a) => getAtaFingerprint(a)));
+        const trulyNew = [];
+        let exactDupesRemoved = batchDedup.removedCount;
+
+        for (let i = 0; i < batchDedup.unique.length; i++) {
+          const fp = getAtaFingerprint(batchDedup.unique[i]);
+          if (existingSet.has(fp)) {
+            exactDupesRemoved++;
+          } else {
+            existingSet.add(fp);
+            trulyNew.push(batchDedup.unique[i]);
+          }
+        }
+
+        appData.ataAudits = [...trulyNew, ...appData.ataAudits];
         saveState();
-        if (sbClient && sbConfig.autoSync && importedAll.length > 0) {
-          const res = await upsertAtaToSupabase(importedAll, (done, tot) => {
+        if (sbClient && sbConfig.autoSync && trulyNew.length > 0) {
+          const res = await upsertAtaToSupabase(trulyNew, (done, tot) => {
             setUploadProgress('ata-up', `Syncing ATA to Supabase: ${done.toLocaleString()} / ${tot.toLocaleString()}...`, 50 + (done / tot) * 50);
           });
           if (!res.ok) showToast(`Saved locally, Supabase sync warning: ${res.error}`, 'warning');
         }
         closeModal();
         renderAtaTracker();
-        showToast(`Imported ${importedAll.length.toLocaleString()} ATA audit records${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
+        const dupeNote = exactDupesRemoved > 0 ? ` (${exactDupesRemoved.toLocaleString()} exact duplicate${exactDupesRemoved === 1 ? '' : 's'} removed)` : '';
+        showToast(`Imported ${trulyNew.length.toLocaleString()} unique ATA audit records${dupeNote}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
       };
 
       if (fileInput?.files?.[0]) {
@@ -5332,14 +5671,14 @@ create policy "Allow public workspace access state" on public.qa_workspace_state
             <div class="flex flex-wrap gap-2">
               <button onclick="generateExecutiveTeamPdf('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd)" class="px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm">Download Team PDF Summary</button>
               <button onclick="openEmailPdfSummaryModal('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd, '')" class="px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5"><i data-lucide="mail" class="w-3.5 h-3.5"></i> Email PDF Summary</button>
-              <button onclick="openDownloadReportModal()" class="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm">Open Excel / Custom Exporter</button>
-            </div>
-          </div>
-          <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs text-slate-500">Independent Report Filters:</span>
-            <div class="flex flex-wrap items-center gap-2">
-              ${tabYearSelectHtml('reports', 'renderReportsView()', true)}
-              ${tabDateRangeBarHtml('reports', 'renderReportsView()', 'Report Date Range:')}
+            <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div><p class="text-xs font-bold text-slate-800">Force Delete &amp; Reset Workspace</p><p class="text-[11px] text-slate-500">Permanently wipe all entered data locally &amp; in Supabase Cloud</p></div>
+              <div class="flex items-center gap-2">
+                <button onclick="openConfirmResetModal()" class="px-3 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold">Reset Options</button>
+                <button onclick="openForceDeleteModal()" class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Force Delete All Data
+                </button>
+              </div>
             </div>
           </div>
         </div>`;

@@ -6054,7 +6054,7 @@ ${kpiTile('Calibrations & KPIs', `${appData.calibrations.length} / ${appData.kpi
 <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
 <h3 class="font-bold text-slate-900 text-sm">QA Team Roster (Scalable)</h3>
 <div class="space-y-2">
-${appData.teamMembers.map((m) => `<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 flex justify-between text-xs"><div><strong>${esc(m.name)}</strong><p class="text-slate-500">${esc(m.role)}</p></div><span class="text-indigo-600 font-bold">Active</span></div>`).join('')}
+${appData.teamMembers.map((m) => isAdmin && m.role === 'Coach' ? `<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"><div class="flex items-center justify-between"><strong class="text-xs text-slate-800">${esc(m.name)}</strong><span class="text-indigo-600 font-bold text-[11px]">Coach</span></div><div class="grid grid-cols-1 sm:grid-cols-2 gap-2"><input id="team-member-name-${esc(m.id)}" type="text" value="${esc(m.name)}" placeholder="Coach name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"/><input id="team-member-email-${esc(m.id)}" type="email" value="${esc(m.email || '')}" placeholder="Coach email" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"/></div><div class="flex justify-end"><button type="button" onclick="updateCoachMember('${esc(m.id)}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save Coach Details</button></div></div>` : `<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 flex justify-between text-xs"><div><strong>${esc(m.name)}</strong><p class="text-slate-500">${esc(m.role)}${m.email ? ` · ${esc(m.email)}` : ''}</p></div><span class="text-indigo-600 font-bold">Active</span></div>`).join('')}
 </div>
 <form onsubmit="addTeamMember(event)" class="flex gap-2">
 <input id="set-mem-name" type="text" required placeholder="New QA member name..." class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -6080,6 +6080,25 @@ Import JSON Backup
 </div>`;
 if (window.lucide) lucide.createIcons();
 }
+async function updateCoachMember(id) {
+  if (appData.config.currentUserRole !== 'Admin') return showToast('Admin role required.', 'error');
+  const member = (appData.teamMembers || []).find(m => m.id === id);
+  if (!member || member.role !== 'Coach') return showToast('Coach profile not found.', 'error');
+  const name = document.getElementById(`team-member-name-${id}`)?.value.trim();
+  const email = normalizeCoachIdentity(document.getElementById(`team-member-email-${id}`)?.value);
+  if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showToast('Enter a valid coach name and email address.', 'error');
+  const duplicate = (appData.teamMembers || []).some(m => m.id !== id && normalizeCoachIdentity(m.email) === email);
+  if (duplicate) return showToast('This email is already assigned to another team member.', 'error');
+  member.name = name;
+  member.email = email;
+  saveState();
+  if (sbClient && sbConfig.autoSync) {
+    await syncCoachPlanningToSupabase(true);
+  }
+  renderApp();
+  showToast(`${name}'s coach profile was updated.`);
+}
+
 function addTeamMember(e) {
 e.preventDefault();
 if (appData.config.currentUserRole !== 'Admin') return showToast('Admin role required.', 'error');

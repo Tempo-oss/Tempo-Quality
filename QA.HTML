@@ -42,6 +42,11 @@ fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
         body.sidebar-collapsed #sidebar #sidebar-nav button > span:last-child { display: none; }
       }
     </style>
+    <style>
+      a[href] { color: #4f46e5; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+      a[href]:hover { color: #3730a3; }
+      a[href]:focus-visible { outline: 2px solid #6366f1; outline-offset: 2px; border-radius: 3px; }
+    </style>
     </head>
 <body class="bg-slate-50 text-slate-900 font-sans antialiased">
 <!-- Mobile Sidebar Overlay -->
@@ -415,6 +420,7 @@ calibrations: [],
 teamDistribution: [],
 teamRoster: [],
 teamDailyTracker: [],
+teamWeeklyPlans: [],
 handledTickets: [],
 ataAudits: [],
 kpis,
@@ -442,6 +448,7 @@ calibrations: Array.isArray(parsed.calibrations) ? parsed.calibrations : [],
 teamDistribution: Array.isArray(parsed.teamDistribution) ? parsed.teamDistribution : [],
 teamRoster: Array.isArray(parsed.teamRoster) ? parsed.teamRoster : [],
  teamDailyTracker: Array.isArray(parsed.teamDailyTracker) ? parsed.teamDailyTracker : [],
+ teamWeeklyPlans: Array.isArray(parsed.teamWeeklyPlans) ? parsed.teamWeeklyPlans : [],
 handledTickets: Array.isArray(parsed.handledTickets) ? parsed.handledTickets : [],
 ataAudits: dedupedAta,
 kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
@@ -5402,6 +5409,81 @@ window._teamRosterPreview = [];
 window._teamRosterPreviewErrors = [];
 renderTeamDistribution();
 }
+function getWeekEndDate(weekStart) {
+  const d = new Date(`${weekStart}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  d.setDate(d.getDate() + 6);
+  return d.toISOString().slice(0,10);
+}
+function getWeeklyPlanForCoach(coachId, weekStart) {
+  return (appData.teamWeeklyPlans || []).find(p => p.coachId === coachId && p.weekStart === weekStart) || null;
+}
+function weeklyPlanProgress(plan) {
+  const fields = ['remote','sbs','coaching'];
+  const planned = fields.reduce((n,k)=>n+Number(plan?.[`${k}Planned`]||0),0);
+  const completed = fields.reduce((n,k)=>n+Number(plan?.[`${k}Completed`]||0),0);
+  return {planned,completed,pct:planned?Math.min(100,Math.round(completed/planned*100)):0};
+}
+function previewWeeklyPlanProgress() {
+  const form = document.getElementById('coach-weekly-plan-form');
+  if (!form) return;
+  const fields = ['remote','sbs','coaching'];
+  let planned=0, completed=0;
+  fields.forEach(k=>{
+    planned += Math.max(0,Number(form.elements[`${k}Planned`]?.value||0));
+    completed += Math.max(0,Number(form.elements[`${k}Completed`]?.value||0));
+    const p = Math.max(0,Number(form.elements[`${k}Planned`]?.value||0));
+    const c = Math.max(0,Number(form.elements[`${k}Completed`]?.value||0));
+    const pct = p ? Math.min(100,Math.round(c/p*100)) : 0;
+    const bar = document.getElementById(`weekly-${k}-progress`);
+    const label = document.getElementById(`weekly-${k}-pct`);
+    if (bar) bar.style.width = `${pct}%`;
+    if (label) label.textContent = `${pct}%`;
+  });
+  const pct = planned ? Math.min(100,Math.round(completed/planned*100)) : 0;
+  const bar = document.getElementById('weekly-total-progress');
+  const label = document.getElementById('weekly-total-pct');
+  const totals = document.getElementById('weekly-total-count');
+  if (bar) bar.style.width = `${pct}%`;
+  if (label) label.textContent = `${pct}%`;
+  if (totals) totals.textContent = `${completed} of ${planned} completed`;
+}
+function saveCoachWeeklyPlan(e) {
+  e.preventDefault();
+  const form=e.currentTarget, data=Object.fromEntries(new FormData(form).entries());
+  const coach=appData.teamMembers.find(m=>m.id===String(data.coachId||''));
+  const weekStart=String(data.weekStart||'');
+  if(!coach || !weekStart) return showToast('Select a coach and week start date.','warning');
+  const entry={coachId:coach.id,coachName:coach.name,weekStart,weekEnd:getWeekEndDate(weekStart),notes:String(data.notes||'').trim(),updatedAt:new Date().toISOString()};
+  for(const k of ['remote','sbs','coaching']){
+    entry[`${k}Planned`]=Math.max(0,parseInt(data[`${k}Planned`]||'0',10)||0);
+    entry[`${k}Completed`]=Math.max(0,parseInt(data[`${k}Completed`]||'0',10)||0);
+    if(entry[`${k}Completed`]>entry[`${k}Planned`]) return showToast(`${k==='remote'?'Remote Audit':k==='sbs'?'SBS Audit':'Coaching'} completed count cannot exceed the weekly target.`,'warning');
+  }
+  if(!Array.isArray(appData.teamWeeklyPlans)) appData.teamWeeklyPlans=[];
+  const existing=appData.teamWeeklyPlans.find(p=>p.coachId===coach.id && p.weekStart===weekStart);
+  if(existing) Object.assign(existing,entry);
+  else appData.teamWeeklyPlans.unshift({id:'coach-week-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),...entry,createdAt:new Date().toISOString()});
+  setTabFilter('team-distribution','weeklyCoachFilter',coach.id);
+  setTabFilter('team-distribution','weeklyStart',weekStart);
+  saveState(); renderTeamDistribution();
+  showToast(existing?'Weekly plan updated.':'Weekly plan saved. You can keep editing it throughout the week.');
+}
+function editCoachWeeklyPlan(id) {
+  const p=(appData.teamWeeklyPlans||[]).find(x=>x.id===id);
+  if(!p) return;
+  setTabFilter('team-distribution','weeklyCoachFilter',p.coachId);
+  setTabFilter('team-distribution','weeklyStart',p.weekStart);
+  window._coachWeeklyPlanEditId=p.id;
+  renderTeamDistribution();
+}
+function cancelCoachWeeklyPlanEdit(){window._coachWeeklyPlanEditId=null;renderTeamDistribution();}
+function deleteCoachWeeklyPlan(id) {
+  if(!confirm('Delete this manual weekly plan? QA audit data will not be affected.')) return;
+  appData.teamWeeklyPlans=(appData.teamWeeklyPlans||[]).filter(p=>p.id!==id);
+  if(window._coachWeeklyPlanEditId===id) window._coachWeeklyPlanEditId=null;
+  saveState();renderTeamDistribution();showToast('Weekly plan deleted.');
+}
 function renderTeamDistribution() {
 const mc = document.getElementById('main-content');
 const f = getTabFilter('team-distribution');
@@ -5472,21 +5554,39 @@ ${p.date ? `<p class="text-[11px] text-slate-400">Assigned: ${esc(p.date)}</p>` 
 </div>`;
 }).join('')}
 </div>
-<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
- <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Coach Daily Plan & Completion Tracker</h3><p class="text-xs text-slate-500">Each coach records their own daily plan by activity type, then enters how many were completed and explains any shortfall. This is a manual management log, separate from QA audit data.</p></div><span class="text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-50 text-amber-700 px-3 py-1">Manual · Per coach · No QA data impact</span></div>
- <form onsubmit="saveTeamDailyTracker(event)" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-  <input type="hidden" name="entryId" value="${esc(trackerEdit?.id || '')}"/>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">DATE</label><input name="date" type="date" required value="${esc(trackerEdit?.date || trackerDate)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Select coach</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${(trackerEdit?.coachId || trackerCoachFilter)===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">ACTIVITY TYPE</label><select name="activityType" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="Remote Audit" ${trackerEdit?.activityType==='Remote Audit'?'selected':''}>Remote Audit</option><option value="SBS Audit" ${trackerEdit?.activityType==='SBS Audit'?'selected':''}>SBS Audit</option><option value="Coaching Session" ${trackerEdit?.activityType==='Coaching Session'?'selected':''}>Coaching Session</option></select></div>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">PLANNED</label><input name="plannedCount" type="number" min="0" step="1" required value="${trackerEdit?.plannedCount ?? 0}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">COMPLETED</label><input name="completedCount" type="number" min="0" step="1" required value="${trackerEdit?.completedCount ?? 0}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
-  <div class="sm:col-span-2 xl:col-span-6"><label class="block text-[10px] font-bold text-slate-500 mb-1">NOTES / REASON FOR SHORTFALL</label><textarea name="notes" rows="2" placeholder="If the plan was not fully completed, explain why (e.g. workload, absence, system issue, priority change) and add any follow-up." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${esc(trackerEdit?.notes || '')}</textarea></div>
-  <div class="sm:col-span-2 xl:col-span-6 flex flex-wrap gap-2"><button type="submit" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">${trackerEdit?'Update Plan Entry':'Save Plan Entry'}</button>${trackerEdit?'<button type="button" onclick="cancelTeamDailyTrackerEdit()" class="rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold px-4 py-2">Cancel Edit</button>':''}</div>
- </form>
- <div class="flex flex-wrap items-center gap-2"><label class="text-[10px] font-bold text-slate-500">VIEW COACH</label><select onchange="setTabFilter('team-distribution','dailyCoachFilter',this.value); window._teamDailyTrackerEditId=null; renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"><option value="All" ${trackerCoachFilter==='All'?'selected':''}>All Coaches</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${trackerCoachFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select><label class="text-[10px] font-bold text-slate-500">DATE</label><input type="date" value="${esc(trackerDate)}" onchange="setTabFilter('team-distribution','dailyDate',this.value); setTabFilter('team-distribution','dateStart',''); setTabFilter('team-distribution','dateEnd',''); renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><span class="text-[10px] text-slate-500">The date-range filter above also applies.</span></div>
- <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${kpiTile('Planned',trackerPlannedTotal,'Across selected coach / date','text-indigo-600')}${kpiTile('Completed',trackerCompletedTotal,'Manually reported','text-emerald-600')}${kpiTile('Plan Completion',trackerCompletionPct===null?'—':trackerCompletionPct+'%',trackerPlannedTotal?`${trackerCompletedTotal} of ${trackerPlannedTotal} planned`:'No plan entered','text-sky-600')}</div>
- <div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Date</th><th class="p-2 text-left">Coach</th><th class="p-2 text-left">Activity Type</th><th class="p-2 text-right">Planned</th><th class="p-2 text-right">Completed</th><th class="p-2 text-right">Gap</th><th class="p-2 text-left">Notes / Reason</th><th class="p-2 text-right">Actions</th></tr></thead><tbody>${dailyRows.length ? dailyRows.map(r=>{const coach=appData.teamMembers.find(m=>m.id===r.coachId);const gap=Math.max(0,Number(r.plannedCount||0)-Number(r.completedCount||0));return `<tr class="border-t border-slate-100"><td class="p-2">${esc(r.date||'')}</td><td class="p-2 font-semibold">${esc(coach?.name||r.coachName||'Unknown')}</td><td class="p-2">${esc(r.activityType||'—')}</td><td class="p-2 text-right">${Number(r.plannedCount||0)}</td><td class="p-2 text-right">${Number(r.completedCount||0)}</td><td class="p-2 text-right ${gap?'text-rose-600 font-semibold':'text-emerald-600'}">${gap}</td><td class="p-2 text-slate-500 max-w-xs whitespace-pre-wrap">${esc(r.notes||'—')}</td><td class="p-2 text-right whitespace-nowrap"><button type="button" onclick="editTeamDailyTrackerEntry('${r.id}')" class="text-indigo-600 hover:underline mr-2">Edit</button><button type="button" onclick="deleteTeamDailyTrackerEntry('${r.id}')" class="text-rose-600 hover:underline">Delete</button></td></tr>`}).join('') : '<tr><td colspan="8" class="p-5 text-center text-slate-400">No coach plan entries for this date / filter.</td></tr>'}</tbody></table></div>
+<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
+ <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Coach Weekly Plan & Progress Tracker</h3><p class="text-xs text-slate-500">Each coach sets weekly targets for Remote Audits, SBS Audits and Coaching Sessions, then updates completed counts throughout the week. Progress recalculates as soon as completed values change.</p></div><span class="text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-50 text-amber-700 px-3 py-1">Manual · Editable all week · Separate from QA data</span></div>
+ <div class="flex flex-wrap items-end gap-2">
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">VIEW COACH</label><select onchange="setTabFilter('team-distribution','weeklyCoachFilter',this.value);window._coachWeeklyPlanEditId=null;renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-2 text-xs"><option value="All" ${trackerCoachFilter==='All'?'selected':''}>All Coaches</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${trackerCoachFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK STARTING (MONDAY)</label><input type="date" id="weekly-filter-start" value="${esc(f.weeklyStart || (()=>{const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));return d.toISOString().slice(0,10)})())}" onchange="setTabFilter('team-distribution','weeklyStart',this.value);window._coachWeeklyPlanEditId=null;renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-2 text-xs"/></div>
+  <span class="text-[11px] text-slate-500 pb-2">Week ends: ${esc(getWeekEndDate(f.weeklyStart || (()=>{const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));return d.toISOString().slice(0,10)})()))}</span>
+ </div>
+ ${(()=>{
+   const weekStart=f.weeklyStart || (()=>{const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));return d.toISOString().slice(0,10)})();
+   const coachId=trackerCoachFilter==='All'?(appData.teamMembers[0]?.id||''):trackerCoachFilter;
+   const edit=(appData.teamWeeklyPlans||[]).find(p=>p.id===window._coachWeeklyPlanEditId)||null;
+   const selectedPlan=edit || (coachId?getWeeklyPlanForCoach(coachId,weekStart):null);
+   const selectedCoachId=selectedPlan?.coachId||coachId;
+   const selectedCoach=appData.teamMembers.find(m=>m.id===selectedCoachId);
+   const plan=selectedPlan||{};
+   const allVisible=(appData.teamWeeklyPlans||[]).filter(p=>(trackerCoachFilter==='All'||p.coachId===trackerCoachFilter)&&p.weekStart===weekStart).sort((a,b)=>String(a.coachName||'').localeCompare(String(b.coachName||'')));
+   const progress=weeklyPlanProgress(plan);
+   const bar=(key,label)=>{const p=Number(plan[`${key}Planned`]||0),c=Number(plan[`${key}Completed`]||0),pct=p?Math.min(100,Math.round(c/p*100)):0;return `<div class="rounded-lg border border-slate-200 p-3 space-y-2"><div class="flex justify-between gap-2"><strong class="text-xs text-slate-800">${label}</strong><span id="weekly-${key}-pct" class="text-xs font-bold text-indigo-700">${pct}%</span></div><div class="h-2.5 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-${key}-progress" class="h-full rounded-full bg-indigo-600 transition-all" style="width:${pct}%"></div></div><p class="text-[11px] text-slate-500">${c} completed / ${p} planned</p></div>`};
+   return `<form id="coach-weekly-plan-form" onsubmit="saveCoachWeeklyPlan(event)" class="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3 space-y-3">
+    <input type="hidden" name="entryId" value="${esc(plan.id||'')}"/>
+    <div class="flex flex-wrap items-center justify-between gap-2"><div><h4 class="text-xs font-bold text-slate-900">${selectedPlan?'Edit weekly plan':'Create / update weekly plan'}</h4><p class="text-[11px] text-slate-500">Choose a coach and week. Saving again updates the same weekly plan, so it can be maintained during the week.</p></div>${selectedPlan?'<button type="button" onclick="cancelCoachWeeklyPlanEdit()" class="text-xs text-slate-600 underline">Cancel edit</button>':''}</div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2"><div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${selectedCoachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK STARTING</label><input name="weekStart" type="date" required value="${esc(plan.weekStart||weekStart)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div></div>
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+      ${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 bg-white p-3 space-y-2"><strong class="text-xs text-slate-800">${label}</strong><div class="grid grid-cols-2 gap-2"><label class="text-[10px] text-slate-500">Weekly target<input name="${k}Planned" type="number" min="0" step="1" value="${Number(plan[`${k}Planned`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed so far<input name="${k}Completed" type="number" min="0" step="1" value="${Number(plan[`${k}Completed`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label></div><div class="flex justify-between text-[10px]"><span class="text-slate-500">Progress</span><strong id="weekly-${k}-pct">${(Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0)}%</strong></div><div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-${k}-progress" class="h-full bg-indigo-600 rounded-full" style="width:${Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0}%"></div></div></div>`).join('')}
+    </div>
+    <div class="rounded-lg border border-indigo-200 bg-white p-3 space-y-2"><div class="flex justify-between gap-2"><strong class="text-xs text-slate-800">Overall weekly progress</strong><strong id="weekly-total-pct" class="text-sm text-indigo-700">${progress.pct}%</strong></div><div class="h-3 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-total-progress" class="h-full bg-indigo-600 rounded-full transition-all" style="width:${progress.pct}%"></div></div><p id="weekly-total-count" class="text-[11px] text-slate-500">${progress.completed} of ${progress.planned} completed</p></div>
+    <div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEKLY NOTES / BARRIERS / SUPPORT REQUIRED</label><textarea name="notes" rows="2" placeholder="Explain any gaps, blockers, workload issues, absences, system issues or support required." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${esc(plan.notes||'')}</textarea></div>
+    <button type="submit" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">${selectedPlan?'Save weekly updates':'Save weekly plan'}</button>
+   </form>
+   <div class="space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><h4 class="text-xs font-bold text-slate-800">Coach weekly progress – ${esc(weekStart)}</h4><span class="text-[10px] text-slate-500">${allVisible.length} coach plan(s)</span></div>
+   ${allVisible.length?allVisible.map(p=>{const pr=weeklyPlanProgress(p);return `<div class="rounded-lg border border-slate-200 p-3 space-y-2"><div class="flex flex-wrap justify-between items-center gap-2"><strong class="text-xs">${esc(p.coachName||p.coachId)}</strong><span class="text-xs font-bold text-indigo-700">${pr.pct}% overall</span></div><div class="h-2.5 rounded-full bg-slate-100 overflow-hidden"><div class="h-full bg-indigo-600 rounded-full" style="width:${pr.pct}%"></div></div><div class="grid grid-cols-3 gap-2 text-[10px] text-slate-600"><span>Remote: ${p.remoteCompleted||0}/${p.remotePlanned||0}</span><span>SBS: ${p.sbsCompleted||0}/${p.sbsPlanned||0}</span><span>Coaching: ${p.coachingCompleted||0}/${p.coachingPlanned||0}</span></div>${p.notes?`<p class="text-[11px] text-slate-500 whitespace-pre-wrap">${esc(p.notes)}</p>`:''}<div class="flex gap-3 text-xs"><button type="button" onclick="editCoachWeeklyPlan('${p.id}')" class="text-indigo-600 underline">Edit weekly plan</button><button type="button" onclick="deleteCoachWeeklyPlan('${p.id}')" class="text-rose-600 underline">Delete</button></div></div>`}).join(''):'<p class="text-xs text-slate-400 rounded-lg border border-dashed p-4 text-center">No weekly plans entered for this coach / week yet.</p>'}
+   </div>`;
+ })()}
 </section>`;
 if (window.lucide) lucide.createIcons();
 }

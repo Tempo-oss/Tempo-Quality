@@ -26,19 +26,35 @@ fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://unpkg.com/lucide@latest"></script>
-</head>
+<style>
+      @media (min-width: 1024px) {
+        body.sidebar-collapsed #sidebar { width: 4.5rem; }
+        body.sidebar-collapsed #sidebar .brand-copy,
+        body.sidebar-collapsed #sidebar .role-copy,
+        body.sidebar-collapsed #sidebar .role-switch,
+        body.sidebar-collapsed #sidebar .nav-label,
+        body.sidebar-collapsed #sidebar .nav-group { display: none !important; }
+        body.sidebar-collapsed #sidebar .brand-row,
+        body.sidebar-collapsed #sidebar .role-row { justify-content: center; }
+        body.sidebar-collapsed #sidebar #sidebar-nav { padding-left: .5rem; padding-right: .5rem; }
+        body.sidebar-collapsed #sidebar #sidebar-nav button { justify-content: center; padding-left: .5rem; padding-right: .5rem; }
+        body.sidebar-collapsed #sidebar #sidebar-nav button > span:first-child { justify-content: center; }
+        body.sidebar-collapsed #sidebar #sidebar-nav button > span:last-child { display: none; }
+      }
+    </style>
+    </head>
 <body class="bg-slate-50 text-slate-900 font-sans antialiased">
 <!-- Mobile Sidebar Overlay -->
 <div id="mobile-overlay" onclick="toggleMobileSidebar(false)" class="fixed inset-0 bg-slate-900/50 z-40 hidden lg:hidden"></div>
 <div class="min-h-screen flex flex-col lg:flex-row">
 <!-- Sidebar -->
-<aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-72 bg-slate-900 text-slate-200 flex flex-col -translate-x-full lg:translate-x-0 transition-transform duration-200 shrink-0">
-<div class="p-5 border-b border-slate-800 flex items-center justify-between">
+<aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-72 bg-slate-900 text-slate-200 flex flex-col -translate-x-full lg:translate-x-0 transition-all duration-200 shrink-0">
+<div class="brand-row p-5 border-b border-slate-800 flex items-center justify-between">
 <div class="flex items-center gap-3">
 <div class="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-lg">
 <i data-lucide="shield-check" class="w-5 h-5"></i>
 </div>
-<div>
+<div class="brand-copy">
 <h1 class="font-bold text-white text-sm tracking-tight leading-tight">QA Ops Central</h1>
 <p class="text-[11px] text-slate-400">10k Bulk &amp; Cloud Sync</p>
 </div>
@@ -51,15 +67,15 @@ fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
 <nav id="sidebar-nav" class="flex-1 overflow-y-auto p-3 space-y-1 text-sm"></nav>
 <!-- Role Footer -->
 <div class="p-4 border-t border-slate-800 bg-slate-950/60">
-<div class="flex items-center justify-between gap-2">
+<div class="role-row flex items-center justify-between gap-2">
 <div class="flex items-center gap-2.5 min-w-0">
 <div id="role-badge-avatar" class="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs font-bold shrink-0">AD</div>
-<div class="truncate">
+<div class="role-copy truncate">
 <p id="role-label" class="text-xs font-semibold text-white truncate">Admin Mode</p>
 <p id="week-label" class="text-[11px] text-slate-400">2026-W48</p>
 </div>
 </div>
-<button onclick="toggleUserRole()" class="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium">Switch</button>
+<button onclick="toggleUserRole()" class="role-switch text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium">Switch</button>
 </div>
 </div>
 </aside>
@@ -68,6 +84,7 @@ fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
 <!-- Top Header -->
 <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
 <div class="flex items-center gap-3 min-w-0">
+<button onclick="toggleSidebarCollapse()" class="hidden lg:inline-flex p-2 rounded-lg text-slate-600 hover:bg-slate-100" title="Collapse / expand sidebar"><i data-lucide="panel-left" class="w-5 h-5"></i></button>
 <button onclick="toggleMobileSidebar(true)" class="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100">
 <i data-lucide="menu" class="w-5 h-5"></i>
 </button>
@@ -95,7 +112,7 @@ fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
 </div>
 </header>
 <!-- Dynamic Page Container -->
-<main id="main-content" class="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6"></main>
+<main id="main-content" class="flex-1 p-4 sm:p-6 w-full max-w-none mx-auto space-y-6"></main>
 </div>
 </div>
 <!-- Dynamic Modal Container -->
@@ -1562,6 +1579,13 @@ return rows;
 // =========================================================================
 // 3. SIDEBAR, NAVIGATION, KPI TILE & COMPLIANCE ENGINE
 // =========================================================================
+function toggleSidebarCollapse(force) {
+  const collapsed = typeof force === 'boolean' ? force : !document.body.classList.contains('sidebar-collapsed');
+  document.body.classList.toggle('sidebar-collapsed', collapsed);
+  try { localStorage.setItem('qa_sidebar_collapsed', collapsed ? '1' : '0'); } catch (e) {}
+  if (window.lucide) lucide.createIcons();
+}
+try { if (localStorage.getItem('qa_sidebar_collapsed') === '1') document.body.classList.add('sidebar-collapsed'); } catch (e) {}
 function toggleMobileSidebar(show) {
 const sb = document.getElementById('sidebar');
 const ov = document.getElementById('mobile-overlay');
@@ -1674,10 +1698,10 @@ if (wkLbl) wkLbl.textContent = appData.config.currentWeek;
 updateSupabaseHeaderIndicator();
 const link = (id, icon, label, badge = 0) => `
 <button onclick="navigateTo('${id}')" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors text-left ${uiState.activeNav === id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-<span class="flex items-center gap-2.5 truncate"><i data-lucide="${icon}" class="w-4 h-4 shrink-0"></i><span class="truncate">${esc(label)}</span></span>
+<span class="flex items-center gap-2.5 truncate"><i data-lucide="${icon}" class="w-4 h-4 shrink-0"></i><span class="nav-label truncate">${esc(label)}</span></span>
 ${badge > 0 ? `<span class="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white">${badge}</span>` : ''}
 </button>`;
-const grp = (title) => `<p class="px-3 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">${title}</p>`;
+const grp = (title) => `<p class="nav-group px-3 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">${title}</p>`;
 nav.innerHTML = `
 ${link('overview', 'layout-dashboard', 'Home – QA Overview')}
 ${grp('Performance & Audits')}
@@ -1730,6 +1754,9 @@ byAgent[e.agentName].sum += e.score; byAgent[e.agentName].cnt++;
 });
 const agentEntries = Object.entries(byAgent).map(([n, v]) => ({ name: n, avg: Math.round((v.sum / v.cnt) * 10) / 10, cnt: v.cnt }));
 const agentsMeeting = agentEntries.filter((a) => a.avg >= target).length;
+const sbsRows = evals.filter(e => isSbsAuditRow(e));
+const sbsCompleted = sbsRows.filter(e => e.sbsCompleted || /^(completed|complete|done|closed)$/i.test(String(e.status || ''))).length;
+const sbsPercent = sbsRows.length ? Math.round((sbsCompleted / sbsRows.length) * 1000) / 10 : null;
 mc.innerHTML = `
 <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
 <div class="flex flex-wrap items-center gap-2">
@@ -1756,6 +1783,7 @@ ${kpiTile('Critical Error Rate', critRate + '%', `${critAudits.toLocaleString()}
 ${kpiTile('Calibration Alignment', calAvg !== null ? calAvg + '%' : '—', `${cals.length} sessions logged`, (calAvg ?? 0) >= 90 ? 'text-emerald-600' : 'text-amber-600')}
 ${kpiTile('ATA Target Achievement', ataAch + '%', `${curAta}/${appData.config.weeklyAuditTarget} this week`, ataAch >= 100 ? 'text-emerald-600' : 'text-amber-600')}
 ${kpiTile('Agents Meeting Target', `${agentsMeeting} / ${agentEntries.length}`, `Scoring ≥ ${target}%`, 'text-indigo-600')}
+${kpiTile('SBS Completion', sbsPercent === null ? '—' : sbsPercent + '%', `${sbsCompleted}/${sbsRows.length} SBS / Remote audits`, 'text-amber-600')}
 </div>
 ${totalAudits === 0 ? `
 <div class="bg-white rounded-2xl border-2 border-dashed border-slate-200 p-10 text-center space-y-3">
@@ -2740,7 +2768,7 @@ url: readCell(row, colUrl),
 date: dateStr,
 channel: readCell(row, colChan) || 'Unspecified',
 status: readCell(row, colStatus) || 'Done',
-monitoringType: readCell(row, colMon) || 'Remote',
+monitoringType: monitoringTypeRaw,
 topic: readCell(row, colTopic) || '',
 score,
 retained: readCell(row, colRet),
@@ -3344,7 +3372,23 @@ body { padding: 10px 14px; }
 @page { size: A4 portrait; margin: 10mm; }
 }
 </style>
-</head>
+<style>
+      @media (min-width: 1024px) {
+        body.sidebar-collapsed #sidebar { width: 4.5rem; }
+        body.sidebar-collapsed #sidebar .brand-copy,
+        body.sidebar-collapsed #sidebar .role-copy,
+        body.sidebar-collapsed #sidebar .role-switch,
+        body.sidebar-collapsed #sidebar .nav-label,
+        body.sidebar-collapsed #sidebar .nav-group { display: none !important; }
+        body.sidebar-collapsed #sidebar .brand-row,
+        body.sidebar-collapsed #sidebar .role-row { justify-content: center; }
+        body.sidebar-collapsed #sidebar #sidebar-nav { padding-left: .5rem; padding-right: .5rem; }
+        body.sidebar-collapsed #sidebar #sidebar-nav button { justify-content: center; padding-left: .5rem; padding-right: .5rem; }
+        body.sidebar-collapsed #sidebar #sidebar-nav button > span:first-child { justify-content: center; }
+        body.sidebar-collapsed #sidebar #sidebar-nav button > span:last-child { display: none; }
+      }
+    </style>
+    </head>
 <body>
 ${!forEmail ? `
 <!-- Interactive Print & Email Toolbar (Hidden on PDF output) -->
@@ -5691,24 +5735,119 @@ function agentAtaRows(agentName) {
   const n = String(agentName || '').trim().toLowerCase();
   return (appData.ataAudits || []).filter(r => !isExcludedAta(r) && String(r.auditedEmployee || '').trim().toLowerCase() === n);
 }
+function isSbsAuditRow(row) {
+  return Boolean(row?.sbsRecord) || /sbs|side[ -]?by[ -]?side|remote\s+audit/i.test(String(row?.monitoringType || ''));
+}
+function agentSbsRows(agentName) {
+  const n = String(agentName || '').trim().toLowerCase();
+  return (appData.rawEvaluations || []).filter(r => !isExcludedEvaluation(r) &&
+    String(r.agentName || '').trim().toLowerCase() === n && isSbsAuditRow(r));
+}
 function agentSbsCount(profile) {
-  return (profile.coaching || []).filter(x => String(x.type || '').toLowerCase() === 'sbs' && x.status === 'Completed').length;
+  return agentSbsRows(profile.name).filter(r => r.sbsCompleted || /^(completed|complete|done|closed)$/i.test(String(r.status || ''))).length;
 }
 function renderAgentProfilesPanel(coachId, compact = false) {
   const agents = agentProfileStore().filter(a => a.coachId === coachId);
   const selectedId = uiState.selectedAgentProfileId;
-  const selected = agents.find(a => a.id === selectedId) || agents[0];
+  const selected = agents.find(a => a.id === selectedId);
   const coachOptions = appData.teamMembers.map(m => `<option value="${esc(m.id)}" ${m.id===coachId?'selected':''}>${esc(m.name)}</option>`).join('');
-  const agentButtons = agents.map(a => `<button type="button" onclick="uiState.selectedAgentProfileId='${a.id}'; renderApp()" class="px-3 py-2 rounded-lg border text-xs font-semibold ${selected?.id===a.id?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(a.name)}</button>`).join('');
+  const agentButtons = agents.map(a => `<button type="button" onclick="uiState.selectedAgentProfileId='${a.id}'; renderApp()" class="px-3 py-2 rounded-lg border text-xs font-semibold ${selected?.id===a.id?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'}">${esc(a.name)} <span class="opacity-60">→</span></button>`).join('');
   let detail = '';
   if (selected) {
-    const audits = agentAuditRows(selected.name), ata = agentAtaRows(selected.name), sbs = agentSbsCount(selected);
+    const filterKey = `profile-agent-${selected.id}`;
+    const pf = getTabFilter(filterKey);
+    const allAudits = agentAuditRows(selected.name);
+    const audits = allAudits.filter(r => matchesDateRange(r.date, pf.dateStart, pf.dateEnd));
+    const ata = agentAtaRows(selected.name).filter(r => matchesDateRange(r.auditDate, pf.dateStart, pf.dateEnd));
+    const sbsRows = agentSbsRows(selected.name).filter(r => matchesDateRange(r.date, pf.dateStart, pf.dateEnd));
+    const sbsCompletedRows = sbsRows.filter(r => r.sbsCompleted || /^(completed|complete|done|closed)$/i.test(String(r.status || '')));
+    const sbsPct = sbsRows.length ? Math.round(sbsCompletedRows.length / sbsRows.length * 1000) / 10 : null;
     const actions = selected.actions || [];
-    const entries = (type) => (selected[type] || []).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
-    const renderQip = x => { const d=x.qipData||{}; const list=v=>String(v||'').split('\n').map(t=>t.trim()).filter(Boolean); return `<article class="border-t border-slate-100 pt-3 space-y-3 text-xs"><div class="flex justify-between gap-2"><strong>${esc(x.title||'Quality Improvement Plan')}</strong><span class="text-slate-400">${esc(x.date||'')}</span></div>${d.introduction?`<section><b>Introduction</b><p class="whitespace-pre-wrap text-slate-600 mt-1">${esc(d.introduction)}</p></section>`:''}${d.empowerment?`<section><b>Empowerment Statement</b><p class="whitespace-pre-wrap text-slate-600 mt-1">${esc(d.empowerment)}</p></section>`:''}${(d.focusAreas||[]).length?`<section><b>Areas of Focus</b>${d.focusAreas.map((a,i)=>`<div class="mt-2 rounded-lg bg-slate-50 p-2 space-y-1"><b>${i+1}. ${esc(a.title)}</b>${a.expectation?`<p><b>Expectation:</b> ${esc(a.expectation)}</p>`:''}${a.actionPlan?`<div><b>Action Plan:</b><ul class="list-disc pl-5">${list(a.actionPlan).map(t=>`<li>${esc(t)}</li>`).join('')}</ul></div>`:''}${a.goal?`<p><b>Goal:</b> ${esc(a.goal)}</p>`:''}</div>`).join('')}</section>`:''}${d.supportPlan?`<section><b>Support Plan</b><ul class="list-disc pl-5 mt-1">${list(d.supportPlan).map(t=>`<li>${esc(t)}</li>`).join('')}</ul></section>`:''}${d.consequences?`<section><b>Consequences</b><p class="whitespace-pre-wrap text-slate-600 mt-1">${esc(d.consequences)}</p></section>`:''}${(d.targets||[]).length?`<section><b>QA Targets</b><div class="overflow-x-auto mt-1"><table class="w-full text-left border-collapse"><thead><tr class="text-slate-500"><th class="p-2">Week</th><th class="p-2">Required</th><th class="p-2">Achieved</th><th class="p-2">Notes</th></tr></thead><tbody>${d.targets.map(t=>`<tr class="border-t border-slate-100"><td class="p-2">${esc(t.week)}</td><td class="p-2">${esc(t.required)}</td><td class="p-2">${esc(t.achieved)}</td><td class="p-2">${esc(t.notes)}</td></tr>`).join('')}</tbody></table></div></section>`:''}</article>`; }; const recordList = (type, label) => `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${entries(type).length ? entries(type).map(x=> type==='qip' ? renderQip(x) : `<div class="border-t border-slate-100 pt-2 text-xs"><div class="flex justify-between gap-2"><strong>${esc(x.title || x.focus || x.type || label)}</strong><span class="text-slate-400">${esc(x.date || '')}</span></div><p class="text-slate-600 whitespace-pre-wrap">${esc(x.notes || x.description || x.text || '')}</p>${x.status?`<span class="inline-block mt-1 text-[10px] font-bold text-indigo-700">${esc(x.status)}</span>`:''}</div>`).join('') : '<p class="text-[11px] text-slate-400">No records added yet.</p>'}</div>`;
-    detail = `<div class="space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h4 class="font-bold text-slate-900">${esc(selected.name)}</h4><p class="text-[11px] text-slate-500">${esc(selected.email || 'No email')} · Coach: ${esc(coachName(selected.coachId))}</p></div><button onclick="removeAgentProfile('${selected.id}')" class="text-xs text-rose-600 border border-rose-200 rounded-lg px-3 py-1.5">Remove agent</button></div><div class="grid grid-cols-2 md:grid-cols-4 gap-2">${kpiTile('Completed Audits', audits.length.toLocaleString(), 'Imported evaluations', 'text-indigo-600')}${kpiTile('ATA Audits', ata.length.toLocaleString(), 'Audited employee records', 'text-emerald-600')}${kpiTile('Completed SBS', sbs.toLocaleString(), 'Logged side-by-sides', 'text-amber-600')}${kpiTile('Open Actions', actions.filter(x=>x.status!=='Completed').length.toLocaleString(), 'Action tracker', 'text-rose-600')}</div><form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','coaching')" class="rounded-xl border border-slate-200 p-3 grid grid-cols-1 md:grid-cols-4 gap-2"><h5 class="md:col-span-4 text-xs font-bold">Add Coaching / SBS Record</h5><input name="date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/><select name="type" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"><option value="Coaching">Coaching</option><option value="SBS">SBS</option></select><input name="title" required placeholder="Focus / session title" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/><select name="status" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"><option>Completed</option><option>Scheduled</option><option>Pending</option></select><textarea name="notes" placeholder="Coaching notes, feedback and next steps" class="md:col-span-4 rounded-lg border border-slate-300 px-3 py-2 text-xs" rows="2"></textarea><button class="md:col-span-4 rounded-lg bg-indigo-600 text-white px-3 py-2 text-xs font-semibold">Save Coaching Record</button></form><div class="grid grid-cols-1 md:grid-cols-2 gap-3"><form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','insights')" class="rounded-xl border border-slate-200 p-3 grid grid-cols-1 gap-2"><h5 class="text-xs font-bold">Add Insight</h5><input name="date" type="date" value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/><input name="title" required placeholder="Insight / observed pattern" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/><textarea name="notes" rows="2" placeholder="Evidence and impact" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea><button class="rounded-lg bg-slate-800 text-white px-3 py-2 text-xs">Save Insight</button></form><form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','qip')" class="rounded-xl border border-slate-200 p-3 space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><h5 class="text-xs font-bold">Create Quality Improvement Plan (QIP)</h5><input name="date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/></div><input name="title" required placeholder="QIP title / performance period" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"/><label class="block text-[11px] font-semibold text-slate-700">Introduction</label><textarea name="introduction" rows="4" placeholder="Performance background, strengths, quality trends, impact and purpose of the plan" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea><label class="block text-[11px] font-semibold text-slate-700">Empowerment Statement</label><textarea name="empowerment" rows="3" placeholder="Explain that the plan is supportive and outline the belief in the agent's ability to improve" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea><div class="space-y-2"><div class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Areas of Focus</div>${Array.from({length:5},(_,i)=>`<div class="rounded-lg border border-slate-200 p-3 space-y-2"><input name="focusTitle${i+1}" placeholder="${i+1}. Area of focus" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"/><textarea name="expectation${i+1}" rows="2" placeholder="Expectation" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"></textarea><textarea name="actionPlan${i+1}" rows="3" placeholder="Action Plan — enter each action on a new line" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"></textarea><textarea name="goal${i+1}" rows="2" placeholder="Goal" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"></textarea></div>`).join('')}</div><label class="block text-[11px] font-semibold text-slate-700">Support Plan</label><textarea name="supportPlan" rows="4" placeholder="Weekly coaching, audit reviews, SBS, role plays, mid-plan review, self-audits... one item per line" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea><label class="block text-[11px] font-semibold text-slate-700">Consequences</label><textarea name="consequences" rows="3" placeholder="Performance review expectations and potential next steps" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea><div><div class="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-2">QA Targets</div><div class="grid grid-cols-4 gap-2 text-[10px] font-bold text-slate-500"><span>Week</span><span>Required</span><span>Achieved</span><span>Notes</span></div>${Array.from({length:4},(_,i)=>`<div class="grid grid-cols-4 gap-2 mt-1"><input value="Week ${i+1}" name="targetWeek${i+1}" class="min-w-0 rounded border border-slate-300 px-2 py-2 text-xs"/><input name="targetRequired${i+1}" placeholder="≥85%" class="min-w-0 rounded border border-slate-300 px-2 py-2 text-xs"/><input name="targetAchieved${i+1}" placeholder="89.4%" class="min-w-0 rounded border border-slate-300 px-2 py-2 text-xs"/><input name="targetNotes${i+1}" placeholder="Optional" class="min-w-0 rounded border border-slate-300 px-2 py-2 text-xs"/></div>`).join('')}</div><button class="w-full rounded-lg bg-slate-800 text-white px-3 py-2 text-xs font-semibold">Save Complete QIP</button></form></div><form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','actions')" class="rounded-xl border border-slate-200 p-3 grid grid-cols-1 md:grid-cols-4 gap-2"><h5 class="md:col-span-4 text-xs font-bold">Assign Action Item</h5><input name="date" type="date" value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/><input name="title" required placeholder="Action item" class="rounded-lg border border-slate-300 px-2 py-2 text-xs md:col-span-2"/><input name="dueDate" type="date" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/><textarea name="notes" placeholder="Expected outcome / support needed" class="md:col-span-4 rounded-lg border border-slate-300 px-3 py-2 text-xs" rows="2"></textarea><button class="md:col-span-4 rounded-lg bg-rose-600 text-white px-3 py-2 text-xs font-semibold">Add to Action Tracker</button></form><div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold">Action Item Tracker</h5>${actions.length ? actions.map(a=>`<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs"><div><strong>${esc(a.title)}</strong><p class="text-slate-500">Assigned ${esc(a.date||'')} · Due ${esc(a.dueDate||'No due date')} ${a.notes?'· '+esc(a.notes):''}</p></div><select onchange="updateAgentActionStatus('${selected.id}','${a.id}',this.value)" class="rounded-lg border border-slate-300 px-2 py-1 text-xs"><option ${a.status==='Open'?'selected':''}>Open</option><option ${a.status==='In Progress'?'selected':''}>In Progress</option><option ${a.status==='Completed'?'selected':''}>Completed</option></select></div>`).join('') : '<p class="text-[11px] text-slate-400">No action items assigned.</p>'}</div><div class="grid grid-cols-1 md:grid-cols-3 gap-3">${recordList('coaching','Coaching & SBS History')}${recordList('insights','Insights')}${recordList('qip','QIP History')}</div></div>`;
+    const entries = type => (selected[type] || []).filter(x => matchesDateRange(x.date, pf.dateStart, pf.dateEnd)).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const coachingEntries = entries('coaching').filter(x => String(x.type || 'Coaching').toLowerCase() !== 'sbs');
+    const renderRecord = x => `<div class="border-t border-slate-100 pt-2 text-xs"><div class="flex justify-between gap-2"><strong>${esc(x.title || x.focus || x.type || 'Record')}</strong><span class="text-slate-400">${esc(x.date || '')}</span></div><p class="text-slate-600 whitespace-pre-wrap mt-1">${esc(x.notes || x.description || x.text || '')}</p>${x.qipData?.introduction?`<p class="mt-2"><b>Introduction:</b> ${esc(x.qipData.introduction)}</p>`:''}${x.qipData?.empowerment?`<p class="mt-1"><b>Empowerment:</b> ${esc(x.qipData.empowerment)}</p>`:''}${(x.qipData?.focusAreas||[]).map(a=>`<div class="mt-2 rounded-lg bg-slate-50 p-2"><b>${esc(a.title)}</b>${a.expectation?`<p>Expectation: ${esc(a.expectation)}</p>`:''}${a.actionPlan?`<p>Action plan: ${esc(a.actionPlan)}</p>`:''}${a.goal?`<p>Goal: ${esc(a.goal)}</p>`:''}</div>`).join('')}${x.status?`<span class="inline-block mt-1 text-[10px] font-bold text-indigo-700">${esc(x.status)}</span>`:''}</div>`;
+    const recordList = (items, label) => `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(renderRecord).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`;
+    const sbsHistory = sbsRows.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    detail = `<div class="space-y-4 border-t border-slate-200 pt-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div><h4 class="font-bold text-slate-900 text-base">${esc(selected.name)}</h4><p class="text-[11px] text-slate-500">${esc(selected.email || 'No email')} · Coach: ${esc(coachName(selected.coachId))}</p></div>
+        <div class="flex gap-2"><button onclick="uiState.selectedAgentProfileId=null; renderApp()" class="text-xs border border-slate-200 rounded-lg px-3 py-1.5">Back to associates</button><button onclick="removeAgentProfile('${selected.id}')" class="text-xs text-rose-600 border border-rose-200 rounded-lg px-3 py-1.5">Remove agent</button></div>
+      </div>
+      <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-end gap-3">
+        <div><label class="block text-[10px] font-bold text-slate-500 mb-1">FROM</label><input type="date" value="${esc(pf.dateStart||'')}" onchange="setTabFilter('${filterKey}','dateStart',this.value); renderApp()" class="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+        <div><label class="block text-[10px] font-bold text-slate-500 mb-1">TO</label><input type="date" value="${esc(pf.dateEnd||'')}" onchange="setTabFilter('${filterKey}','dateEnd',this.value); renderApp()" class="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+        <button onclick="setTabFilter('${filterKey}','dateStart',''); setTabFilter('${filterKey}','dateEnd',''); renderApp()" class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold">Clear dates</button>
+        <span class="text-[11px] text-slate-500">Filters audits, SBS, coaching, insights and QIPs</span>
+      </div>
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-2">
+        ${kpiTile('QA Audits', audits.length.toLocaleString(), 'Imported evaluations', 'text-indigo-600')}
+        ${kpiTile('ATA Audits', ata.length.toLocaleString(), 'Audited employee records', 'text-emerald-600')}
+        ${kpiTile('SBS Audits', sbsRows.length.toLocaleString(), 'Remote Audit / SBS Audit rows', 'text-sky-600')}
+        ${kpiTile('SBS Completion', sbsPct===null?'—':sbsPct+'%', `${sbsCompletedRows.length}/${sbsRows.length} completed`, 'text-amber-600')}
+        ${kpiTile('Open Actions', actions.filter(x=>x.status!=='Completed').length.toLocaleString(), 'Action tracker', 'text-rose-600')}
+      </div>
+      <section class="rounded-xl border border-indigo-200 p-3 space-y-2">
+        <h5 class="text-xs font-bold text-slate-900">Add Coaching Record</h5>
+        <form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','coaching')" class="grid grid-cols-1 md:grid-cols-3 gap-2">
+          <input name="date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <input name="title" required placeholder="Coaching focus / session title" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <select name="status" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"><option>Completed</option><option>Scheduled</option><option>Pending</option></select>
+          <textarea name="notes" placeholder="Feedback, development points and next steps" class="md:col-span-3 rounded-lg border border-slate-300 px-3 py-2 text-xs" rows="3"></textarea>
+          <button class="md:col-span-3 rounded-lg bg-indigo-600 text-white px-3 py-2 text-xs font-semibold">Save Coaching Record</button>
+        </form>
+      </section>
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        ${recordList(coachingEntries,'Coaching History')}
+        <section class="rounded-xl border border-slate-200 p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2"><h5 class="text-xs font-bold text-slate-800">SBS Audit History</h5><span class="text-[11px] font-bold text-sky-700">${sbsPct===null?'—':sbsPct+'%'}</span></div>
+          ${sbsHistory.length ? `<div class="overflow-x-auto"><table class="w-full text-left text-xs"><thead class="text-[10px] uppercase text-slate-500"><tr><th class="py-2 pr-3">Date</th><th class="py-2 pr-3">Audit Type</th><th class="py-2 pr-3">QA / Coach</th><th class="py-2">Status</th></tr></thead><tbody>${sbsHistory.map(r=>`<tr class="border-t border-slate-100"><td class="py-2 pr-3">${esc(r.date||'')}</td><td class="py-2 pr-3">${esc(r.monitoringType||'SBS Audit')}</td><td class="py-2 pr-3">${esc(r.takerName||'—')}</td><td class="py-2">${r.sbsCompleted?'Completed':esc(r.status||'Recorded')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="text-[11px] text-slate-400">No SBS / Remote Audit records in this period. Import them through the QA Dashboard.</p>'}
+        </section>
+      </div>
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        <form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','insights')" class="rounded-xl border border-slate-200 p-3 space-y-2">
+          <h5 class="text-xs font-bold">Add Quality Insight</h5>
+          <input name="date" type="date" value="${new Date().toISOString().slice(0,10)}" class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <input name="title" required placeholder="Insight / observed pattern" class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <textarea name="notes" rows="3" placeholder="Evidence, impact and recommended action" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+          <button class="w-full rounded-lg bg-slate-800 text-white px-3 py-2 text-xs font-semibold">Save Insight</button>
+        </form>
+        <form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','qip')" class="rounded-xl border border-slate-200 p-3 space-y-2">
+          <h5 class="text-xs font-bold">Create Quality Improvement Plan (QIP)</h5>
+          <input name="date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <input name="title" required placeholder="QIP title / performance period" class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <textarea name="introduction" rows="3" placeholder="Performance background, strengths, quality trends and purpose" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+          <textarea name="empowerment" rows="2" placeholder="Empowerment statement" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+            ${Array.from({length:3},(_,i)=>`<div class="rounded-lg border border-slate-200 p-2 space-y-1"><input name="focusTitle${i+1}" placeholder="Focus area ${i+1}" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"/><textarea name="expectation${i+1}" rows="2" placeholder="Expectation" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"></textarea><textarea name="actionPlan${i+1}" rows="2" placeholder="Action plan" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"></textarea><input name="goal${i+1}" placeholder="Goal" class="w-full rounded border border-slate-300 px-2 py-2 text-xs"/></div>`).join('')}
+          </div>
+          <textarea name="supportPlan" rows="2" placeholder="Support plan" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+          <textarea name="consequences" rows="2" placeholder="Review expectations / next steps" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+          <button class="w-full rounded-lg bg-slate-800 text-white px-3 py-2 text-xs font-semibold">Save QIP</button>
+        </form>
+      </div>
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        ${recordList(entries('insights'),'Quality Insights')}
+        ${recordList(entries('qip'),'QIP History')}
+      </div>
+      <section class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold">Assign Action Item</h5>
+        <form onsubmit="addAgentDevelopmentRecord(event,'${selected.id}','actions')" class="grid grid-cols-1 md:grid-cols-4 gap-2">
+          <input name="date" type="date" value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <input name="title" required placeholder="Action item" class="rounded-lg border border-slate-300 px-2 py-2 text-xs md:col-span-2"/>
+          <input name="dueDate" type="date" class="rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <textarea name="notes" placeholder="Expected outcome / support needed" class="md:col-span-4 rounded-lg border border-slate-300 px-3 py-2 text-xs" rows="2"></textarea>
+          <button class="md:col-span-4 rounded-lg bg-rose-600 text-white px-3 py-2 text-xs font-semibold">Add to Action Tracker</button>
+        </form>
+        ${actions.length ? actions.map(a=>`<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs"><div><strong>${esc(a.title)}</strong><p class="text-slate-500">Assigned ${esc(a.date||'')} · Due ${esc(a.dueDate||'No due date')} ${a.notes?'· '+esc(a.notes):''}</p></div><select onchange="updateAgentActionStatus('${selected.id}','${a.id}',this.value)" class="rounded-lg border border-slate-300 px-2 py-1 text-xs"><option ${a.status==='Open'?'selected':''}>Open</option><option ${a.status==='In Progress'?'selected':''}>In Progress</option><option ${a.status==='Completed'?'selected':''}>Completed</option></select></div>`).join('') : '<p class="text-[11px] text-slate-400">No action items assigned.</p>'}
+      </section>
+    </div>`;
   }
-  return `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Agent Development Profiles</h3><p class="text-xs text-slate-500">Assign agents to a coach and track coaching, insights, QIP and follow-up actions.</p></div><span class="text-xs font-semibold text-indigo-700">${agents.length} assigned agent${agents.length===1?'':'s'}</span></div><form onsubmit="addAgentProfile(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2"><input name="name" required placeholder="Agent full name" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"/><input name="email" type="email" placeholder="Agent email (optional)" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"/><select name="coachId" required class="rounded-lg border border-slate-300 px-3 py-2 text-xs">${coachOptions}</select><button class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-3 py-2">+ Add Agent</button></form><div class="flex flex-wrap gap-2">${agentButtons || '<p class="text-xs text-slate-400">No agents assigned to this coach yet. Add an agent above.</p>'}</div>${detail}</section>`;
+  const roster = `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Agent Development Profiles</h3><p class="text-xs text-slate-500">Select an associate to open their individual development workspace. Coaching is managed here; SBS audits are synced from QA Dashboard raw data.</p></div><span class="text-xs font-semibold text-indigo-700">${agents.length} assigned agent${agents.length===1?'':'s'}</span></div>
+    <form onsubmit="addAgentProfile(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2"><input name="name" required placeholder="Agent full name" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"/><input name="email" type="email" placeholder="Agent email (optional)" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"/><select name="coachId" required class="rounded-lg border border-slate-300 px-3 py-2 text-xs">${coachOptions}</select><button class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-3 py-2">+ Add Agent</button></form>
+    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">${agentButtons || '<p class="text-xs text-slate-400">No agents assigned to this coach yet. Add an agent above.</p>'}</div>
+    ${selected ? detail : '<div class="rounded-xl border border-dashed border-slate-300 p-8 text-center"><p class="text-sm font-semibold text-slate-700">Select an associate to view their development profile</p><p class="text-xs text-slate-500 mt-1">Individual metrics, coaching history, SBS audits, QIPs and actions will appear here.</p></div>'}
+  </section>`;
+  return roster;
 }
 function addAgentProfile(e) {
   e.preventDefault(); const f=e.currentTarget, name=f.elements.name.value.trim(), email=f.elements.email.value.trim(), coachId=f.elements.coachId.value;
@@ -5720,7 +5859,7 @@ function addAgentProfile(e) {
 function addAgentDevelopmentRecord(e, agentId, type) {
   e.preventDefault(); const a=agentProfileStore().find(x=>x.id===agentId); if(!a) return;
   const f=e.currentTarget, data=Object.fromEntries(new FormData(f).entries());
-  const row={id:'rec-'+Date.now(),date:data.date||new Date().toISOString().slice(0,10),title:(data.title||'').trim(),notes:(data.notes||'').trim(),status:data.status||'Recorded',type:data.type||type};
+  const row={id:'rec-'+Date.now(),date:data.date||new Date().toISOString().slice(0,10),title:(data.title||'').trim(),notes:(data.notes||'').trim(),status:data.status||'Recorded',type:type==='coaching'?'Coaching':(data.type||type)};
   if(type==='qip') { row.qipData={introduction:data.introduction||'',empowerment:data.empowerment||'',focusAreas:Array.from({length:5},(_,i)=>({title:(data['focusTitle'+(i+1)]||'').trim(),expectation:(data['expectation'+(i+1)]||'').trim(),actionPlan:(data['actionPlan'+(i+1)]||'').trim(),goal:(data['goal'+(i+1)]||'').trim()})).filter(a=>a.title||a.expectation||a.actionPlan||a.goal),supportPlan:data.supportPlan||'',consequences:data.consequences||'',targets:Array.from({length:4},(_,i)=>({week:data['targetWeek'+(i+1)]||('Week '+(i+1)),required:data['targetRequired'+(i+1)]||'',achieved:data['targetAchieved'+(i+1)]||'',notes:data['targetNotes'+(i+1)]||''})).filter(t=>t.required||t.achieved||t.notes)}; }
   if(type==='actions'){row.status='Open';row.dueDate=data.dueDate||'';}
   if(!Array.isArray(a[type])) a[type]=[]; a[type].unshift(row); saveState(); renderApp(); showToast('Agent record saved.');
@@ -5736,7 +5875,13 @@ renderProfilesView = function() {
   const coach=appData.teamMembers.find(x=>x.id===uiState.selectedProfileId)||appData.teamMembers[0];
   if(!coach){mc.innerHTML='<div class="p-5 bg-white rounded-xl border text-sm text-slate-500">No coach profiles are configured. Add a QA coach in Settings.</div>';return;}
   const allAgents=agentProfileStore();
-  mc.innerHTML=`<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900">Individual Performance — Coach & Agent Profiles</h3><p class="text-xs text-slate-500">Select a coach to manage assigned agents and review their development records.</p></div>${tabYearSelectHtml('profiles','renderProfilesView()',true)}</div><div class="flex flex-wrap gap-2">${appData.teamMembers.map(x=>`<button onclick="uiState.selectedProfileId='${x.id}'; uiState.selectedAgentProfileId=null; renderProfilesView()" class="px-4 py-2 rounded-lg text-xs font-bold border ${x.id===coach.id?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(x.name)}</button>`).join('')}</div><div class="grid grid-cols-2 md:grid-cols-4 gap-2">${kpiTile('Assigned Agents',allAgents.filter(a=>a.coachId===coach.id).length,'Current coach roster','text-indigo-600')}${kpiTile('Coaching / SBS',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.coaching||[]).length,0),'Logged sessions','text-amber-600')}${kpiTile('Open Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status!=='Completed').length,0),'Follow-ups','text-rose-600')}${kpiTile('Completed Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status==='Completed').length,0),'Closed follow-ups','text-emerald-600')}</div><div class="flex justify-end"><button onclick="navigateTo('kpi-${coach.id}')" class="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Open Coach KPI & Triad Tab →</button></div></div>${renderAgentProfilesPanel(coach.id)}`;
+  const profileFilter=getTabFilter('profiles');
+  const coachAgents=allAgents.filter(a=>a.coachId===coach.id);
+  const coachSbsRows=appData.rawEvaluations.filter(e=>!isExcludedEvaluation(e)&&isSbsAuditRow(e)&&matchesDateRange(e.date,profileFilter.dateStart,profileFilter.dateEnd));
+  const coachSbsDone=coachSbsRows.filter(e=>e.sbsCompleted||/^(completed|complete|done|closed)$/i.test(String(e.status||''))).length;
+  const coachSbsPct=coachSbsRows.length?Math.round(coachSbsDone/coachSbsRows.length*1000)/10:null;
+  mc.innerHTML=`<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900">Individual Performance — Coach & Agent Profiles</h3><p class="text-xs text-slate-500">Select a coach to manage assigned agents and review their development records.</p></div>${tabYearSelectHtml('profiles','renderProfilesView()',true)}
+    <div class="flex items-center gap-2"><input aria-label="From date" type="date" value="${esc(profileFilter.dateStart||'')}" onchange="setTabFilter('profiles','dateStart',this.value); renderProfilesView()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><input aria-label="To date" type="date" value="${esc(profileFilter.dateEnd||'')}" onchange="setTabFilter('profiles','dateEnd',this.value); renderProfilesView()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><button onclick="setTabFilter('profiles','dateStart','');setTabFilter('profiles','dateEnd','');renderProfilesView()" class="text-xs border rounded-lg px-2 py-1.5">Clear</button></div></div><div class="flex flex-wrap gap-2">${appData.teamMembers.map(x=>`<button onclick="uiState.selectedProfileId='${x.id}'; uiState.selectedAgentProfileId=null; renderProfilesView()" class="px-4 py-2 rounded-lg text-xs font-bold border ${x.id===coach.id?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(x.name)}</button>`).join('')}</div><div class="grid grid-cols-2 md:grid-cols-4 gap-2">${kpiTile('Assigned Agents',allAgents.filter(a=>a.coachId===coach.id).length,'Current coach roster','text-indigo-600')}${kpiTile('Coaching Sessions',coachAgents.reduce((n,a)=>n+(a.coaching||[]).filter(x=>String(x.type||'Coaching').toLowerCase()!=='sbs'&&matchesDateRange(x.date,profileFilter.dateStart,profileFilter.dateEnd)).length,0),'Logged coaching only','text-amber-600')}${kpiTile('SBS Completion',coachSbsPct===null?'—':coachSbsPct+'%',`${coachSbsDone}/${coachSbsRows.length} imported SBS / Remote audits`,'text-sky-600')}${kpiTile('Open Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status!=='Completed').length,0),'Follow-ups','text-rose-600')}${kpiTile('Completed Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status==='Completed').length,0),'Closed follow-ups','text-emerald-600')}</div><div class="flex justify-end"><button onclick="navigateTo('kpi-${coach.id}')" class="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Open Coach KPI & Triad Tab →</button></div></div>${renderAgentProfilesPanel(coach.id)}`;
   if(window.lucide)lucide.createIcons();
 };
 

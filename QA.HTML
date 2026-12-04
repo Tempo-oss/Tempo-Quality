@@ -396,9 +396,9 @@ updatedAt: ''
 }
 function createCleanInitialState() {
 const members = [
-{ id: 'fatma', name: 'Fatma', role: 'Senior QA Specialist', focus: 'MX Calibration & Core Audits', email: 'fatma@tempo.fit', avatarBg: 'bg-indigo-600' },
-{ id: 'hagar', name: 'Hagar', role: 'QA Specialist', focus: 'Wins Operations & Escalations', email: 'hagar@tempo.fit', avatarBg: 'bg-emerald-600' },
-{ id: 'abdelghany', name: 'Abdelghany', role: 'QA Specialist', focus: 'ATA Audits & Process Compliance', email: 'abdelghany@tempo.fit', avatarBg: 'bg-amber-600' }
+{ id: 'fatma', name: 'Fatma', role: 'Coach', focus: 'MX Calibration & Core Audits', email: 'fatma.mohammad@tempo.fit', avatarBg: 'bg-indigo-600' },
+{ id: 'hagar', name: 'Hagar', role: 'Coach', focus: 'Wins Operations & Escalations', email: 'hagar.alaa@tempo.fit', avatarBg: 'bg-emerald-600' },
+{ id: 'abdelghany', name: 'Ahmed Abdelghany', role: 'Coach', focus: 'ATA Audits & Process Compliance', email: 'ahmed.abdelghany@tempo.fit', avatarBg: 'bg-amber-600' }
 ];
 const kpis = members.flatMap((m) => buildDefaultKpisForMember(m.id, 2026, '11'));
 return {
@@ -676,7 +676,80 @@ drop policy if exists "Allow authenticated workspace access ata" on public.qa_at
 create policy "Allow authenticated workspace access ata" on public.qa_ata_audits for all to authenticated using (auth.uid() is not null) with check (auth.uid() is not null);
 drop policy if exists "Allow public workspace access state" on public.qa_workspace_state;
 drop policy if exists "Allow authenticated workspace access state" on public.qa_workspace_state;
-create policy "Allow authenticated workspace access state" on public.qa_workspace_state for all to authenticated using (auth.uid() is not null) with check (auth.uid() is not null);`;
+create policy "Allow authenticated workspace access state" on public.qa_workspace_state for all to authenticated using (auth.uid() is not null) with check (auth.uid() is not null);
+
+-- Workspace role registry. Keep workspace_id aligned with the app's Supabase setting.
+create table if not exists public.qa_workspace_admins (
+  workspace_id text not null default 'default',
+  admin_email text not null,
+  created_at timestamptz not null default now(),
+  primary key (workspace_id, admin_email)
+);
+alter table public.qa_workspace_admins enable row level security;
+drop policy if exists "Authenticated users can read workspace admins" on public.qa_workspace_admins;
+create policy "Authenticated users can read workspace admins"
+  on public.qa_workspace_admins for select to authenticated
+  using (auth.uid() is not null);
+
+-- Coach directory used to resolve the Coach role from the signed-in email.
+create table if not exists public.qa_coach_profiles (
+  id text not null,
+  workspace_id text not null default 'default',
+  coach_name text not null,
+  coach_email text not null,
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id),
+  unique (workspace_id, coach_email)
+);
+create index if not exists idx_qa_coach_profiles_ws_email
+  on public.qa_coach_profiles (workspace_id, lower(coach_email));
+alter table public.qa_coach_profiles enable row level security;
+drop policy if exists "Authenticated users can read coach profiles" on public.qa_coach_profiles;
+create policy "Authenticated users can read coach profiles"
+  on public.qa_coach_profiles for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Workspace admins can manage coach profiles" on public.qa_coach_profiles;
+create policy "Workspace admins can manage coach profiles"
+  on public.qa_coach_profiles for all to authenticated
+  using (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_coach_profiles.workspace_id
+        and lower(a.admin_email) = lower(auth.jwt() ->> 'email')
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_coach_profiles.workspace_id
+        and lower(a.admin_email) = lower(auth.jwt() ->> 'email')
+    )
+  );
+
+-- Register Mohamed as the workspace administrator.
+insert into public.qa_workspace_admins (workspace_id, admin_email)
+values ('default', 'mohamed.abdelmagid@tempo.fit')
+on conflict (workspace_id, admin_email) do nothing;
+
+-- Register the three coaches.
+insert into public.qa_coach_profiles (id, workspace_id, coach_name, coach_email, updated_at)
+values
+  ('fatma', 'default', 'Fatma', 'fatma.mohammad@tempo.fit', now()),
+  ('hagar', 'default', 'Hagar', 'hagar.alaa@tempo.fit', now()),
+  ('abdelghany', 'default', 'Ahmed Abdelghany', 'ahmed.abdelghany@tempo.fit', now())
+on conflict (workspace_id, id) do update
+set coach_name = excluded.coach_name,
+    coach_email = excluded.coach_email,
+    updated_at = now();
+
+-- Verify the role registry after running the setup.
+select 'ADMIN' as access_role, admin_email as email
+from public.qa_workspace_admins
+where workspace_id = 'default'
+union all
+select 'COACH' as access_role, coach_email as email
+from public.qa_coach_profiles
+where workspace_id = 'default';`;
 }
 // Save state locally (IndexedDB + slim localStorage fallback) + optional cloud metadata push
 function saveState(options = { syncMeta: true }) {
@@ -6238,15 +6311,72 @@ renderProfilesView = function() {
 let qaAuthUser = null;
 let qaAuthMode = 'signin';
 let qaIsWorkspaceAdmin = false;
+
+// Keep existing browser-saved workspaces aligned with the approved coach accounts.
+// This migration preserves each member's other fields and only updates the named profiles.
+function migrateConfiguredCoachAccounts() {
+  const configuredCoaches = [
+    { id: 'fatma', name: 'Fatma', email: 'fatma.mohammad@tempo.fit', role: 'Coach' },
+    { id: 'hagar', name: 'Hagar', email: 'hagar.alaa@tempo.fit', role: 'Coach' },
+    { id: 'abdelghany', name: 'Ahmed Abdelghany', email: 'ahmed.abdelghany@tempo.fit', role: 'Coach' }
+  ];
+
+  if (!Array.isArray(appData.teamMembers)) appData.teamMembers = [];
+
+  configuredCoaches.forEach(configured => {
+    const existing = appData.teamMembers.find(member => member.id === configured.id);
+    if (existing) {
+      existing.name = configured.name;
+      existing.email = configured.email;
+      existing.role = configured.role;
+    } else {
+      appData.teamMembers.push({
+        ...configured,
+        focus: 'General QA',
+        avatarBg: 'bg-violet-600'
+      });
+    }
+  });
+}
+
 async function resolveSupabaseWorkspaceRole() {
-  qaIsWorkspaceAdmin=false;
-  if(!sbClient || !qaAuthUser?.email) { appData.config.currentUserRole='QA Specialist'; return false; }
-  const email=normalizeCoachIdentity(qaAuthUser.email);
-  const {data,error}=await sbClient.from('qa_workspace_admins').select('admin_email').eq('workspace_id',sbConfig.workspaceId).eq('admin_email',email).maybeSingle();
-  if(error) { console.warn('Admin allowlist lookup:',error); }
-  qaIsWorkspaceAdmin=Boolean(data?.admin_email);
-  appData.config.currentUserRole=qaIsWorkspaceAdmin?'Admin':'QA Specialist';
-  return qaIsWorkspaceAdmin;
+  qaIsWorkspaceAdmin = false;
+  appData.config.currentUserRole = 'QA Specialist';
+
+  if (!sbClient || !qaAuthUser?.email) return appData.config.currentUserRole;
+
+  const email = normalizeCoachIdentity(qaAuthUser.email);
+  const workspaceId = sbConfig.workspaceId || 'default';
+
+  // Admin access takes priority over coach access.
+  const { data: adminData, error: adminError } = await sbClient
+    .from('qa_workspace_admins')
+    .select('admin_email')
+    .eq('workspace_id', workspaceId)
+    .ilike('admin_email', email)
+    .maybeSingle();
+
+  if (adminError) console.warn('Admin allowlist lookup:', adminError);
+
+  if (adminData?.admin_email) {
+    qaIsWorkspaceAdmin = true;
+    appData.config.currentUserRole = 'Admin';
+    return appData.config.currentUserRole;
+  }
+
+  // A matching coach profile grants the Coach experience and locks the session
+  // to the coach whose email is authenticated.
+  const { data: coachData, error: coachError } = await sbClient
+    .from('qa_coach_profiles')
+    .select('id, coach_email')
+    .eq('workspace_id', workspaceId)
+    .ilike('coach_email', email)
+    .maybeSingle();
+
+  if (coachError) console.warn('Coach profile lookup:', coachError);
+
+  appData.config.currentUserRole = coachData?.id ? 'Coach' : 'QA Specialist';
+  return appData.config.currentUserRole;
 }
 function renderAuthScreen(message='') {
   let root=document.getElementById('qa-auth-gate');
@@ -6256,7 +6386,7 @@ function renderAuthScreen(message='') {
 async function signInWithGoogle(){if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');try{const {error}=await sbClient.auth.signInWithOAuth({provider:'google',options:{redirectTo:window.location.href.split('#')[0]}});if(error)renderAuthScreen(error.message);}catch(e){renderAuthScreen(e.message);}}
 async function submitEmailAuth(e){e.preventDefault();if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');const f=e.currentTarget,email=f.elements.email.value.trim(),password=f.elements.password.value;if(qaAuthMode==='signup'&&password!==f.elements.confirmPassword.value)return renderAuthScreen('The passwords do not match.');try{const result=qaAuthMode==='signup'?await sbClient.auth.signUp({email,password,options:{emailRedirectTo:window.location.href.split('#')[0]}}):await sbClient.auth.signInWithPassword({email,password});if(result.error)return renderAuthScreen(result.error.message);if(qaAuthMode==='signup'&&!result.data.session)return renderAuthScreen('Account created. Check your email to confirm your account, then sign in.');qaAuthUser=result.data.user;await startAuthenticatedWorkspace();}catch(err){renderAuthScreen(err.message);}}
 async function signOutQaUser(){if(sbClient)await sbClient.auth.signOut();qaAuthUser=null;renderAuthScreen();}
-async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);await loadCoachPlanningFromSupabase();}}renderApp();}
+async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);migrateConfiguredCoachAccounts();if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);await loadCoachPlanningFromSupabase();}}saveState({syncMeta:false});renderApp();}
 async function bootApp() {
 initSupabaseClient();
 if(!sbClient){renderAuthScreen('Cloud authentication requires a configured Supabase connection.');return;}

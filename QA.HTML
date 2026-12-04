@@ -5413,17 +5413,20 @@ if (hasRange) return matchesDateRange(d.date || '', f.dateStart, f.dateEnd);
 return d.quarter === curQ;
 });
 const quarters = Array.from(new Set([appData.config.currentQuarter, ...appData.teamDistribution.map((d) => d.quarter)])).sort().reverse();
-const dailyFilterAgent = f.dailyAgentFilter || 'All';
+const trackerCoachFilter = f.dailyCoachFilter || 'All';
+const trackerDate = f.dailyDate || new Date().toISOString().slice(0,10);
+const trackerEdit = (appData.teamDailyTracker || []).find(r => r.id === window._teamDailyTrackerEditId) || null;
 const dailyRows = (appData.teamDailyTracker || []).filter(r => {
- if (dailyFilterAgent !== 'All' && r.agentName !== dailyFilterAgent) return false;
+ if (trackerCoachFilter !== 'All' && String(r.coachId || r.coachName || '') !== trackerCoachFilter) return false;
  if (f.dateStart || f.dateEnd) return matchesDateRange(r.date, f.dateStart, f.dateEnd);
- return r.date === (f.dailyDate || new Date().toISOString().slice(0,10));
-}).sort((a,b) => (b.date||'').localeCompare(a.date||'') || (a.agentName||'').localeCompare(b.agentName||''));
+ return r.date === trackerDate;
+}).sort((a,b) => (b.date||'').localeCompare(a.date||'') || String(a.coachName||'').localeCompare(String(b.coachName||'')));
+const trackerCoachOptions = appData.teamMembers.map(m => `<option value="${esc(m.id)}" ${(trackerEdit?.coachId || trackerCoachFilter)===m.id?'selected':''}>${esc(m.name)}</option>`).join('');
+const trackerPlannedTotal = dailyRows.reduce((n,r)=>n+Number(r.plannedCount||0),0);
+const trackerCompletedTotal = dailyRows.reduce((n,r)=>n+Number(r.completedCount||0),0);
+const trackerCompletionPct = trackerPlannedTotal ? Math.round(trackerCompletedTotal/trackerPlannedTotal*100) : null;
 const rosterAgentNames = Array.from(new Set((appData.teamRoster || []).map(r => String(r.agentName || '').trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b));
 const trackerAgentNames = rosterAgentNames.length ? rosterAgentNames : appData.teamMembers.map(m=>m.name);
-const trackerRemoteTotal = dailyRows.reduce((n,r)=>n+Number(r.remoteAudits||0),0);
-const trackerSbsTotal = dailyRows.reduce((n,r)=>n+Number(r.sbsAudits||0),0);
-const trackerCoachingTotal = dailyRows.reduce((n,r)=>n+Number(r.coachingSessions||0),0);
 mc.innerHTML = `
 <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
 <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900">Team Distribution – Bulk Roster Upload</h3><p class="text-xs text-slate-500">Upload CSV, TSV, or Excel (.xlsx/.xls), or paste the full team table. Agent assignments are applied automatically after the file is read.</p></div><span class="text-xs font-semibold text-indigo-700 bg-indigo-50 rounded-full px-3 py-1">${(appData.teamRoster || []).length} roster records</span></div>
@@ -5470,40 +5473,47 @@ ${p.date ? `<p class="text-[11px] text-slate-400">Assigned: ${esc(p.date)}</p>` 
 }).join('')}
 </div>
 <section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
- <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Daily Team Completion Tracker</h3><p class="text-xs text-slate-500">Manual daily log for each associate. Stored separately; it does not change QA Dashboard audits, raw data, or performance calculations.</p></div><span class="text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-50 text-amber-700 px-3 py-1">Manual entry · Separate data</span></div>
+ <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Coach Daily Plan & Completion Tracker</h3><p class="text-xs text-slate-500">Each coach records their own daily plan by activity type, then enters how many were completed and explains any shortfall. This is a manual management log, separate from QA audit data.</p></div><span class="text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-50 text-amber-700 px-3 py-1">Manual · Per coach · No QA data impact</span></div>
  <form onsubmit="saveTeamDailyTracker(event)" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">DATE</label><input name="date" type="date" required value="${esc(f.dailyDate || new Date().toISOString().slice(0,10))}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
-  <div class="sm:col-span-2"><label class="block text-[10px] font-bold text-slate-500 mb-1">ASSOCIATE</label><select name="agentName" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Select associate</option>${trackerAgentNames.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select></div>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">REMOTE AUDITS</label><input name="remoteAudits" type="number" min="0" step="1" value="0" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">SBS AUDITS</label><input name="sbsAudits" type="number" min="0" step="1" value="0" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACHING SESSIONS</label><input name="coachingSessions" type="number" min="0" step="1" value="0" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
-  <div class="sm:col-span-2 xl:col-span-5"><label class="block text-[10px] font-bold text-slate-500 mb-1">NOTES (OPTIONAL)</label><input name="notes" placeholder="Optional notes / daily context" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"/></div>
-  <div class="flex items-end"><button type="submit" class="w-full rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 py-2">Save Daily Entry</button></div>
+  <input type="hidden" name="entryId" value="${esc(trackerEdit?.id || '')}"/>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">DATE</label><input name="date" type="date" required value="${esc(trackerEdit?.date || trackerDate)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Select coach</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${(trackerEdit?.coachId || trackerCoachFilter)===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">ACTIVITY TYPE</label><select name="activityType" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="Remote Audit" ${trackerEdit?.activityType==='Remote Audit'?'selected':''}>Remote Audit</option><option value="SBS Audit" ${trackerEdit?.activityType==='SBS Audit'?'selected':''}>SBS Audit</option><option value="Coaching Session" ${trackerEdit?.activityType==='Coaching Session'?'selected':''}>Coaching Session</option></select></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">PLANNED</label><input name="plannedCount" type="number" min="0" step="1" required value="${trackerEdit?.plannedCount ?? 0}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">COMPLETED</label><input name="completedCount" type="number" min="0" step="1" required value="${trackerEdit?.completedCount ?? 0}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+  <div class="sm:col-span-2 xl:col-span-6"><label class="block text-[10px] font-bold text-slate-500 mb-1">NOTES / REASON FOR SHORTFALL</label><textarea name="notes" rows="2" placeholder="If the plan was not fully completed, explain why (e.g. workload, absence, system issue, priority change) and add any follow-up." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${esc(trackerEdit?.notes || '')}</textarea></div>
+  <div class="sm:col-span-2 xl:col-span-6 flex flex-wrap gap-2"><button type="submit" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">${trackerEdit?'Update Plan Entry':'Save Plan Entry'}</button>${trackerEdit?'<button type="button" onclick="cancelTeamDailyTrackerEdit()" class="rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold px-4 py-2">Cancel Edit</button>':''}</div>
  </form>
- <div class="flex flex-wrap items-center gap-2"><label class="text-[10px] font-bold text-slate-500">TRACKER DATE</label><input type="date" value="${esc(f.dailyDate || new Date().toISOString().slice(0,10))}" onchange="setTabFilter('team-distribution','dailyDate',this.value); setTabFilter('team-distribution','dateStart',''); setTabFilter('team-distribution','dateEnd',''); renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><select onchange="setTabFilter('team-distribution','dailyAgentFilter',this.value); renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"><option value="All">All Associates</option>${trackerAgentNames.map(n=>`<option value="${esc(n)}" ${dailyFilterAgent===n?'selected':''}>${esc(n)}</option>`).join('')}</select><span class="text-[10px] text-slate-500">Date range filter above also applies to the tracker.</span></div>
- <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${kpiTile('Remote Audits',trackerRemoteTotal,'Manually logged','text-indigo-600')}${kpiTile('SBS Audits',trackerSbsTotal,'Manually logged','text-sky-600')}${kpiTile('Coaching Sessions',trackerCoachingTotal,'Manually logged','text-emerald-600')}</div>
- <div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Date</th><th class="p-2 text-left">Associate</th><th class="p-2 text-right">Remote</th><th class="p-2 text-right">SBS</th><th class="p-2 text-right">Coaching</th><th class="p-2 text-left">Notes</th><th class="p-2 text-right">Action</th></tr></thead><tbody>${dailyRows.length ? dailyRows.map(r=>`<tr class="border-t border-slate-100"><td class="p-2">${esc(r.date||'')}</td><td class="p-2 font-semibold">${esc(r.agentName||'')}</td><td class="p-2 text-right">${Number(r.remoteAudits||0)}</td><td class="p-2 text-right">${Number(r.sbsAudits||0)}</td><td class="p-2 text-right">${Number(r.coachingSessions||0)}</td><td class="p-2 text-slate-500">${esc(r.notes||'—')}</td><td class="p-2 text-right"><button type="button" onclick="deleteTeamDailyTrackerEntry('${r.id}')" class="text-rose-600 hover:underline">Delete</button></td></tr>`).join('') : '<tr><td colspan="7" class="p-5 text-center text-slate-400">No manual completion entries for this date / filter.</td></tr>'}</tbody></table></div>
+ <div class="flex flex-wrap items-center gap-2"><label class="text-[10px] font-bold text-slate-500">VIEW COACH</label><select onchange="setTabFilter('team-distribution','dailyCoachFilter',this.value); window._teamDailyTrackerEditId=null; renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"><option value="All" ${trackerCoachFilter==='All'?'selected':''}>All Coaches</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${trackerCoachFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select><label class="text-[10px] font-bold text-slate-500">DATE</label><input type="date" value="${esc(trackerDate)}" onchange="setTabFilter('team-distribution','dailyDate',this.value); setTabFilter('team-distribution','dateStart',''); setTabFilter('team-distribution','dateEnd',''); renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><span class="text-[10px] text-slate-500">The date-range filter above also applies.</span></div>
+ <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${kpiTile('Planned',trackerPlannedTotal,'Across selected coach / date','text-indigo-600')}${kpiTile('Completed',trackerCompletedTotal,'Manually reported','text-emerald-600')}${kpiTile('Plan Completion',trackerCompletionPct===null?'—':trackerCompletionPct+'%',trackerPlannedTotal?`${trackerCompletedTotal} of ${trackerPlannedTotal} planned`:'No plan entered','text-sky-600')}</div>
+ <div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Date</th><th class="p-2 text-left">Coach</th><th class="p-2 text-left">Activity Type</th><th class="p-2 text-right">Planned</th><th class="p-2 text-right">Completed</th><th class="p-2 text-right">Gap</th><th class="p-2 text-left">Notes / Reason</th><th class="p-2 text-right">Actions</th></tr></thead><tbody>${dailyRows.length ? dailyRows.map(r=>{const coach=appData.teamMembers.find(m=>m.id===r.coachId);const gap=Math.max(0,Number(r.plannedCount||0)-Number(r.completedCount||0));return `<tr class="border-t border-slate-100"><td class="p-2">${esc(r.date||'')}</td><td class="p-2 font-semibold">${esc(coach?.name||r.coachName||'Unknown')}</td><td class="p-2">${esc(r.activityType||'—')}</td><td class="p-2 text-right">${Number(r.plannedCount||0)}</td><td class="p-2 text-right">${Number(r.completedCount||0)}</td><td class="p-2 text-right ${gap?'text-rose-600 font-semibold':'text-emerald-600'}">${gap}</td><td class="p-2 text-slate-500 max-w-xs whitespace-pre-wrap">${esc(r.notes||'—')}</td><td class="p-2 text-right whitespace-nowrap"><button type="button" onclick="editTeamDailyTrackerEntry('${r.id}')" class="text-indigo-600 hover:underline mr-2">Edit</button><button type="button" onclick="deleteTeamDailyTrackerEntry('${r.id}')" class="text-rose-600 hover:underline">Delete</button></td></tr>`}).join('') : '<tr><td colspan="8" class="p-5 text-center text-slate-400">No coach plan entries for this date / filter.</td></tr>'}</tbody></table></div>
 </section>`;
 if (window.lucide) lucide.createIcons();
 }
 function saveTeamDailyTracker(e) {
  e.preventDefault();
  const form=e.currentTarget, data=Object.fromEntries(new FormData(form).entries());
- const agentName=String(data.agentName||'').trim(), date=String(data.date||'');
- if(!agentName || !date) return showToast('Select an associate and date.','warning');
+ const date=String(data.date||''), coachId=String(data.coachId||''), coach=appData.teamMembers.find(m=>m.id===coachId);
+ const plannedCount=Math.max(0,parseInt(data.plannedCount||'0',10)||0), completedCount=Math.max(0,parseInt(data.completedCount||'0',10)||0);
+ if(!date || !coach) return showToast('Select a date and coach.','warning');
+ if(completedCount>plannedCount) return showToast('Completed count cannot exceed the planned count.','warning');
  if(!Array.isArray(appData.teamDailyTracker)) appData.teamDailyTracker=[];
- const values={remoteAudits:Math.max(0,parseInt(data.remoteAudits||'0',10)||0),sbsAudits:Math.max(0,parseInt(data.sbsAudits||'0',10)||0),coachingSessions:Math.max(0,parseInt(data.coachingSessions||'0',10)||0),notes:String(data.notes||'').trim(),updatedAt:new Date().toISOString()};
- const existing=appData.teamDailyTracker.find(r=>r.date===date && r.agentName.toLowerCase()===agentName.toLowerCase());
- if(existing) Object.assign(existing,values);
- else appData.teamDailyTracker.unshift({id:'daily-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),date,agentName,...values,createdAt:new Date().toISOString()});
- setTabFilter('team-distribution','dailyDate',date);
+ const entry={date,coachId,coachName:coach.name,activityType:String(data.activityType||'Remote Audit'),plannedCount,completedCount,notes:String(data.notes||'').trim(),updatedAt:new Date().toISOString()};
+ const entryId=String(data.entryId||'');
+ if(entryId){const existing=appData.teamDailyTracker.find(r=>r.id===entryId);if(existing) Object.assign(existing,entry);}
+ else appData.teamDailyTracker.unshift({id:'coach-plan-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),...entry,createdAt:new Date().toISOString()});
+ window._teamDailyTrackerEditId=null;
+ setTabFilter('team-distribution','dailyDate',date); setTabFilter('team-distribution','dailyCoachFilter',coachId);
  saveState(); renderTeamDistribution();
- showToast(existing?'Daily tracker entry updated.':'Daily tracker entry saved. QA audit data was not changed.');
+ showToast(entryId?'Coach plan entry updated.':'Coach plan entry saved. QA audit data was not changed.');
 }
+function editTeamDailyTrackerEntry(id){window._teamDailyTrackerEditId=id;renderTeamDistribution();}
+function cancelTeamDailyTrackerEdit(){window._teamDailyTrackerEditId=null;renderTeamDistribution();}
 function deleteTeamDailyTrackerEntry(id) {
- if(!confirm('Delete this manual daily tracker entry? This will not affect QA audit data.')) return;
+ if(!confirm('Delete this manual coach plan entry? This will not affect QA audit data.')) return;
  appData.teamDailyTracker=(appData.teamDailyTracker||[]).filter(r=>r.id!==id);
- saveState(); renderTeamDistribution(); showToast('Manual tracker entry deleted.');
+ if(window._teamDailyTrackerEditId===id) window._teamDailyTrackerEditId=null;
+ saveState(); renderTeamDistribution(); showToast('Manual coach plan entry deleted.');
 }
 function addDistribution(e) {
 e.preventDefault();

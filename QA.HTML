@@ -414,6 +414,7 @@ rawEvaluations: [],
 calibrations: [],
 teamDistribution: [],
 teamRoster: [],
+teamDailyTracker: [],
 handledTickets: [],
 ataAudits: [],
 kpis,
@@ -440,6 +441,7 @@ rawEvaluations: dedupedEvals,
 calibrations: Array.isArray(parsed.calibrations) ? parsed.calibrations : [],
 teamDistribution: Array.isArray(parsed.teamDistribution) ? parsed.teamDistribution : [],
 teamRoster: Array.isArray(parsed.teamRoster) ? parsed.teamRoster : [],
+ teamDailyTracker: Array.isArray(parsed.teamDailyTracker) ? parsed.teamDailyTracker : [],
 handledTickets: Array.isArray(parsed.handledTickets) ? parsed.handledTickets : [],
 ataAudits: dedupedAta,
 kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
@@ -703,6 +705,7 @@ teamMembers: appData.teamMembers,
 calibrations: appData.calibrations,
 teamDistribution: appData.teamDistribution,
 teamRoster: appData.teamRoster || [],
+ teamDailyTracker: appData.teamDailyTracker || [],
 handledTickets: appData.handledTickets,
 kpis: appData.kpis,
 triads: appData.triads,
@@ -5410,6 +5413,17 @@ if (hasRange) return matchesDateRange(d.date || '', f.dateStart, f.dateEnd);
 return d.quarter === curQ;
 });
 const quarters = Array.from(new Set([appData.config.currentQuarter, ...appData.teamDistribution.map((d) => d.quarter)])).sort().reverse();
+const dailyFilterAgent = f.dailyAgentFilter || 'All';
+const dailyRows = (appData.teamDailyTracker || []).filter(r => {
+ if (dailyFilterAgent !== 'All' && r.agentName !== dailyFilterAgent) return false;
+ if (f.dateStart || f.dateEnd) return matchesDateRange(r.date, f.dateStart, f.dateEnd);
+ return r.date === (f.dailyDate || new Date().toISOString().slice(0,10));
+}).sort((a,b) => (b.date||'').localeCompare(a.date||'') || (a.agentName||'').localeCompare(b.agentName||''));
+const rosterAgentNames = Array.from(new Set((appData.teamRoster || []).map(r => String(r.agentName || '').trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b));
+const trackerAgentNames = rosterAgentNames.length ? rosterAgentNames : appData.teamMembers.map(m=>m.name);
+const trackerRemoteTotal = dailyRows.reduce((n,r)=>n+Number(r.remoteAudits||0),0);
+const trackerSbsTotal = dailyRows.reduce((n,r)=>n+Number(r.sbsAudits||0),0);
+const trackerCoachingTotal = dailyRows.reduce((n,r)=>n+Number(r.coachingSessions||0),0);
 mc.innerHTML = `
 <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
 <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900">Team Distribution – Bulk Roster Upload</h3><p class="text-xs text-slate-500">Upload CSV, TSV, or Excel (.xlsx/.xls), or paste the full team table. Agent assignments are applied automatically after the file is read.</p></div><span class="text-xs font-semibold text-indigo-700 bg-indigo-50 rounded-full px-3 py-1">${(appData.teamRoster || []).length} roster records</span></div>
@@ -5454,8 +5468,42 @@ return `
 ${p.date ? `<p class="text-[11px] text-slate-400">Assigned: ${esc(p.date)}</p>` : ''}
 </div>`;
 }).join('')}
-</div>`;
+</div>
+<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+ <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Daily Team Completion Tracker</h3><p class="text-xs text-slate-500">Manual daily log for each associate. Stored separately; it does not change QA Dashboard audits, raw data, or performance calculations.</p></div><span class="text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-50 text-amber-700 px-3 py-1">Manual entry · Separate data</span></div>
+ <form onsubmit="saveTeamDailyTracker(event)" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">DATE</label><input name="date" type="date" required value="${esc(f.dailyDate || new Date().toISOString().slice(0,10))}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+  <div class="sm:col-span-2"><label class="block text-[10px] font-bold text-slate-500 mb-1">ASSOCIATE</label><select name="agentName" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">Select associate</option>${trackerAgentNames.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">REMOTE AUDITS</label><input name="remoteAudits" type="number" min="0" step="1" value="0" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">SBS AUDITS</label><input name="sbsAudits" type="number" min="0" step="1" value="0" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACHING SESSIONS</label><input name="coachingSessions" type="number" min="0" step="1" value="0" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div>
+  <div class="sm:col-span-2 xl:col-span-5"><label class="block text-[10px] font-bold text-slate-500 mb-1">NOTES (OPTIONAL)</label><input name="notes" placeholder="Optional notes / daily context" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"/></div>
+  <div class="flex items-end"><button type="submit" class="w-full rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 py-2">Save Daily Entry</button></div>
+ </form>
+ <div class="flex flex-wrap items-center gap-2"><label class="text-[10px] font-bold text-slate-500">TRACKER DATE</label><input type="date" value="${esc(f.dailyDate || new Date().toISOString().slice(0,10))}" onchange="setTabFilter('team-distribution','dailyDate',this.value); setTabFilter('team-distribution','dateStart',''); setTabFilter('team-distribution','dateEnd',''); renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><select onchange="setTabFilter('team-distribution','dailyAgentFilter',this.value); renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"><option value="All">All Associates</option>${trackerAgentNames.map(n=>`<option value="${esc(n)}" ${dailyFilterAgent===n?'selected':''}>${esc(n)}</option>`).join('')}</select><span class="text-[10px] text-slate-500">Date range filter above also applies to the tracker.</span></div>
+ <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${kpiTile('Remote Audits',trackerRemoteTotal,'Manually logged','text-indigo-600')}${kpiTile('SBS Audits',trackerSbsTotal,'Manually logged','text-sky-600')}${kpiTile('Coaching Sessions',trackerCoachingTotal,'Manually logged','text-emerald-600')}</div>
+ <div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Date</th><th class="p-2 text-left">Associate</th><th class="p-2 text-right">Remote</th><th class="p-2 text-right">SBS</th><th class="p-2 text-right">Coaching</th><th class="p-2 text-left">Notes</th><th class="p-2 text-right">Action</th></tr></thead><tbody>${dailyRows.length ? dailyRows.map(r=>`<tr class="border-t border-slate-100"><td class="p-2">${esc(r.date||'')}</td><td class="p-2 font-semibold">${esc(r.agentName||'')}</td><td class="p-2 text-right">${Number(r.remoteAudits||0)}</td><td class="p-2 text-right">${Number(r.sbsAudits||0)}</td><td class="p-2 text-right">${Number(r.coachingSessions||0)}</td><td class="p-2 text-slate-500">${esc(r.notes||'—')}</td><td class="p-2 text-right"><button type="button" onclick="deleteTeamDailyTrackerEntry('${r.id}')" class="text-rose-600 hover:underline">Delete</button></td></tr>`).join('') : '<tr><td colspan="7" class="p-5 text-center text-slate-400">No manual completion entries for this date / filter.</td></tr>'}</tbody></table></div>
+</section>`;
 if (window.lucide) lucide.createIcons();
+}
+function saveTeamDailyTracker(e) {
+ e.preventDefault();
+ const form=e.currentTarget, data=Object.fromEntries(new FormData(form).entries());
+ const agentName=String(data.agentName||'').trim(), date=String(data.date||'');
+ if(!agentName || !date) return showToast('Select an associate and date.','warning');
+ if(!Array.isArray(appData.teamDailyTracker)) appData.teamDailyTracker=[];
+ const values={remoteAudits:Math.max(0,parseInt(data.remoteAudits||'0',10)||0),sbsAudits:Math.max(0,parseInt(data.sbsAudits||'0',10)||0),coachingSessions:Math.max(0,parseInt(data.coachingSessions||'0',10)||0),notes:String(data.notes||'').trim(),updatedAt:new Date().toISOString()};
+ const existing=appData.teamDailyTracker.find(r=>r.date===date && r.agentName.toLowerCase()===agentName.toLowerCase());
+ if(existing) Object.assign(existing,values);
+ else appData.teamDailyTracker.unshift({id:'daily-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),date,agentName,...values,createdAt:new Date().toISOString()});
+ setTabFilter('team-distribution','dailyDate',date);
+ saveState(); renderTeamDistribution();
+ showToast(existing?'Daily tracker entry updated.':'Daily tracker entry saved. QA audit data was not changed.');
+}
+function deleteTeamDailyTrackerEntry(id) {
+ if(!confirm('Delete this manual daily tracker entry? This will not affect QA audit data.')) return;
+ appData.teamDailyTracker=(appData.teamDailyTracker||[]).filter(r=>r.id!==id);
+ saveState(); renderTeamDistribution(); showToast('Manual tracker entry deleted.');
 }
 function addDistribution(e) {
 e.preventDefault();
@@ -5721,7 +5769,7 @@ function containsExcludedRecord(value) {
 function cleanExcludedWorkspaceRecords() {
   const excludedCoachIds = (appData.teamMembers || []).filter(m => isExcludedPerson(m.name) || isExcludedPerson(m.email)).map(m => m.id);
   appData.teamMembers = (appData.teamMembers || []).filter(m => !isExcludedPerson(m.name) && !isExcludedPerson(m.email));
-  ['rawEvaluations','calibrations','teamDistribution','handledTickets','ataAudits','kpis','triads','agentGroups','agentProfiles'].forEach(key => {
+  ['rawEvaluations','calibrations','teamDistribution','teamDailyTracker','handledTickets','ataAudits','kpis','triads','agentGroups','agentProfiles'].forEach(key => {
     if (Array.isArray(appData[key])) appData[key] = appData[key].filter(row => !containsExcludedRecord(row) && !excludedCoachIds.includes(row.memberId) && !excludedCoachIds.includes(row.coachId));
   });
 }
@@ -5765,8 +5813,8 @@ function renderAgentProfilesPanel(coachId, compact = false) {
     const actions = selected.actions || [];
     const entries = type => (selected[type] || []).filter(x => matchesDateRange(x.date, pf.dateStart, pf.dateEnd)).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const coachingEntries = entries('coaching').filter(x => String(x.type || 'Coaching').toLowerCase() !== 'sbs');
-    const renderRecord = x => `<div class="border-t border-slate-100 pt-2 text-xs"><div class="flex justify-between gap-2"><strong>${esc(x.title || x.focus || x.type || 'Record')}</strong><span class="text-slate-400">${esc(x.date || '')}</span></div><p class="text-slate-600 whitespace-pre-wrap mt-1">${esc(x.notes || x.description || x.text || '')}</p>${x.qipData?.introduction?`<p class="mt-2"><b>Introduction:</b> ${esc(x.qipData.introduction)}</p>`:''}${x.qipData?.empowerment?`<p class="mt-1"><b>Empowerment:</b> ${esc(x.qipData.empowerment)}</p>`:''}${(x.qipData?.focusAreas||[]).map(a=>`<div class="mt-2 rounded-lg bg-slate-50 p-2"><b>${esc(a.title)}</b>${a.expectation?`<p>Expectation: ${esc(a.expectation)}</p>`:''}${a.actionPlan?`<p>Action plan: ${esc(a.actionPlan)}</p>`:''}${a.goal?`<p>Goal: ${esc(a.goal)}</p>`:''}</div>`).join('')}${x.status?`<span class="inline-block mt-1 text-[10px] font-bold text-indigo-700">${esc(x.status)}</span>`:''}</div>`;
-    const recordList = (items, label) => `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(renderRecord).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`;
+    const renderRecord = (x, recordLabel='') => { const isInsight=recordLabel==='Quality Insights'; const tone=x.sentiment==='positive'?'border-l-4 border-l-emerald-500 bg-emerald-50/70':x.sentiment==='negative'?'border-l-4 border-l-rose-500 bg-rose-50/70':'border-l-4 border-l-slate-300 bg-slate-50'; const badge=x.sentiment==='positive'?'<span class="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-bold">POSITIVE</span>':x.sentiment==='negative'?'<span class="rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-bold">NEGATIVE</span>':''; return `<div class="border-t border-slate-100 pt-2 text-xs ${isInsight?`rounded-lg ${tone} p-3 mt-2`:''}"><div class="flex justify-between items-center gap-2"><strong>${esc(x.title || x.focus || x.type || 'Record')}</strong><div class="flex items-center gap-2">${isInsight?badge:''}<span class="text-slate-400">${esc(x.date || '')}</span></div></div><p class="text-slate-600 whitespace-pre-wrap mt-1">${esc(x.notes || x.description || x.text || '')}</p>${x.qipData?.introduction?`<p class="mt-2"><b>Introduction:</b> ${esc(x.qipData.introduction)}</p>`:''}${x.qipData?.empowerment?`<p class="mt-1"><b>Empowerment:</b> ${esc(x.qipData.empowerment)}</p>`:''}${(x.qipData?.focusAreas||[]).map(a=>`<div class="mt-2 rounded-lg bg-slate-50 p-2"><b>${esc(a.title)}</b>${a.expectation?`<p>Expectation: ${esc(a.expectation)}</p>`:''}${a.actionPlan?`<p>Action plan: ${esc(a.actionPlan)}</p>`:''}${a.goal?`<p>Goal: ${esc(a.goal)}</p>`:''}</div>`).join('')}${x.status?`<span class="inline-block mt-1 text-[10px] font-bold text-indigo-700">${esc(x.status)}</span>`:''}</div>`; }
+    const recordList = (items, label) => `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(x=>renderRecord(x,label)).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`;
     const sbsHistory = sbsRows.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     detail = `<div class="space-y-4 border-t border-slate-200 pt-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -5808,6 +5856,7 @@ function renderAgentProfilesPanel(coachId, compact = false) {
           <h5 class="text-xs font-bold">Add Quality Insight</h5>
           <input name="date" type="date" value="${new Date().toISOString().slice(0,10)}" class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
           <input name="title" required placeholder="Insight / observed pattern" class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/>
+          <select name="sentiment" required class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"><option value="positive">Positive insight · Green</option><option value="negative">Negative insight · Red</option></select>
           <textarea name="notes" rows="3" placeholder="Evidence, impact and recommended action" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
           <button class="w-full rounded-lg bg-slate-800 text-white px-3 py-2 text-xs font-semibold">Save Insight</button>
         </form>
@@ -5860,6 +5909,7 @@ function addAgentDevelopmentRecord(e, agentId, type) {
   e.preventDefault(); const a=agentProfileStore().find(x=>x.id===agentId); if(!a) return;
   const f=e.currentTarget, data=Object.fromEntries(new FormData(f).entries());
   const row={id:'rec-'+Date.now(),date:data.date||new Date().toISOString().slice(0,10),title:(data.title||'').trim(),notes:(data.notes||'').trim(),status:data.status||'Recorded',type:type==='coaching'?'Coaching':(data.type||type)};
+   if(type==='insights') row.sentiment=data.sentiment==='negative'?'negative':'positive';
   if(type==='qip') { row.qipData={introduction:data.introduction||'',empowerment:data.empowerment||'',focusAreas:Array.from({length:5},(_,i)=>({title:(data['focusTitle'+(i+1)]||'').trim(),expectation:(data['expectation'+(i+1)]||'').trim(),actionPlan:(data['actionPlan'+(i+1)]||'').trim(),goal:(data['goal'+(i+1)]||'').trim()})).filter(a=>a.title||a.expectation||a.actionPlan||a.goal),supportPlan:data.supportPlan||'',consequences:data.consequences||'',targets:Array.from({length:4},(_,i)=>({week:data['targetWeek'+(i+1)]||('Week '+(i+1)),required:data['targetRequired'+(i+1)]||'',achieved:data['targetAchieved'+(i+1)]||'',notes:data['targetNotes'+(i+1)]||''})).filter(t=>t.required||t.achieved||t.notes)}; }
   if(type==='actions'){row.status='Open';row.dueDate=data.dueDate||'';}
   if(!Array.isArray(a[type])) a[type]=[]; a[type].unshift(row); saveState(); renderApp(); showToast('Agent record saved.');

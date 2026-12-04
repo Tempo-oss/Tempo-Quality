@@ -5575,17 +5575,6 @@ try{const {data,error}=await sbClient.auth.getSession();if(error)throw error;qaA
 if(!qaAuthUser){renderAuthScreen();return;}
 await startAuthenticatedWorkspace();
 }
-// Hydrate full 10,000+ entry state from IndexedDB if available
-const idbSaved = await idbLoadState();
-if (idbSaved) {
-appData = normalizeLoadedState(idbSaved);
-renderApp();
-}
-// Auto-pull latest workspace data from Supabase if connected & autoSync is enabled
-if (sbClient && sbConfig.autoSync) {
-await pullAllDataFromSupabase(true);
-}
-}
 if (document.readyState === 'loading') {
 document.addEventListener('DOMContentLoaded', bootApp);
 } else {

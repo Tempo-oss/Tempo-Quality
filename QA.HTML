@@ -449,6 +449,7 @@ teamDistribution: Array.isArray(parsed.teamDistribution) ? parsed.teamDistributi
 teamRoster: Array.isArray(parsed.teamRoster) ? parsed.teamRoster : [],
  teamDailyTracker: Array.isArray(parsed.teamDailyTracker) ? parsed.teamDailyTracker : [],
  teamWeeklyPlans: Array.isArray(parsed.teamWeeklyPlans) ? parsed.teamWeeklyPlans : [],
+ coachAssignments: Array.isArray(parsed.coachAssignments) ? parsed.coachAssignments : [],
 handledTickets: Array.isArray(parsed.handledTickets) ? parsed.handledTickets : [],
 ataAudits: dedupedAta,
 kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
@@ -693,6 +694,7 @@ localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
 }
 if (options.syncMeta !== false && sbClient && sbConfig.autoSync) {
 scheduleSupabaseMetaSync();
+ scheduleCoachPlanningSync();
 }
 }
 function scheduleSupabaseMetaSync() {
@@ -700,6 +702,87 @@ clearTimeout(window._sbMetaTimer);
 window._sbMetaTimer = setTimeout(() => {
 pushWorkspaceMetadataToSupabase(true);
 }, 600);
+}
+
+// Coach assignments and weekly plans use dedicated RLS-protected tables.
+// They are intentionally not stored in the shared workspace JSON document.
+function scheduleCoachPlanningSync() {
+  clearTimeout(window._sbCoachPlanTimer);
+  window._sbCoachPlanTimer = setTimeout(() => syncCoachPlanningToSupabase(true), 700);
+}
+async function syncCoachPlanningToSupabase(silent = false) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const email = normalizeCoachIdentity(qaAuthUser.email);
+    const isAdmin = appData.config.currentUserRole === 'Admin';
+    if (isAdmin) {
+      const profiles = (appData.teamMembers || []).filter(m => m.id && m.email).map(m => ({
+        id: String(m.id), workspace_id: sbConfig.workspaceId, coach_name: String(m.name || ''),
+        coach_email: normalizeCoachIdentity(m.email), updated_at: new Date().toISOString()
+      }));
+      if (profiles.length) {
+        const r = await sbClient.from('qa_coach_profiles').upsert(profiles, {onConflict:'workspace_id,id'});
+        if (r.error) throw r.error;
+      }
+      const assignments = (appData.coachAssignments || []).filter(a => a.coachId && a.agentName).map(a => ({
+        id: String(a.id || `assign-${hashFingerprint(`${a.agentName}|${a.coachId}`)}`),
+        workspace_id: sbConfig.workspaceId, coach_id: String(a.coachId),
+        agent_id: String(a.agentId || ''), agent_name: String(a.agentName),
+        updated_at: new Date().toISOString()
+      }));
+      const ar = await sbClient.from('qa_coach_agent_assignments').upsert(assignments, {onConflict:'workspace_id,id'});
+      if (ar.error) throw ar.error;
+    }
+    const ownCoach = (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.email) === email);
+    const plans = (appData.teamWeeklyPlans || []).filter(p => isAdmin || (ownCoach && p.coachId === ownCoach.id)).map(p => ({
+      id: String(p.id), workspace_id: sbConfig.workspaceId, coach_id: String(p.coachId),
+      agent_name: String(p.agentName || ''), week_start: String(p.weekStart || ''),
+      week_end: String(p.weekEnd || ''), remote_planned: Number(p.remotePlanned || 0),
+      remote_completed: Number(p.remoteCompleted || 0), sbs_planned: Number(p.sbsPlanned || 0),
+      sbs_completed: Number(p.sbsCompleted || 0), coaching_planned: Number(p.coachingPlanned || 0),
+      coaching_completed: Number(p.coachingCompleted || 0), notes: String(p.notes || ''),
+      created_at: p.createdAt || new Date().toISOString(), updated_at: new Date().toISOString()
+    }));
+    if (plans.length) {
+      const pr = await sbClient.from('qa_coach_weekly_plans').upsert(plans, {onConflict:'workspace_id,id'});
+      if (pr.error) throw pr.error;
+    }
+    if (!silent) showToast('Coach assignments and weekly plans synced to Supabase.');
+    return true;
+  } catch (err) {
+    if (!silent) showToast('Coach planning sync failed: ' + (err.message || err), 'warning');
+    console.warn('Coach planning sync failed:', err);
+    return false;
+  }
+}
+async function loadCoachPlanningFromSupabase() {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws = sbConfig.workspaceId;
+    const [a,p] = await Promise.all([
+      sbClient.from('qa_coach_agent_assignments').select('*').eq('workspace_id',ws),
+      sbClient.from('qa_coach_weekly_plans').select('*').eq('workspace_id',ws)
+    ]);
+    if (a.error) throw a.error;
+    if (p.error) throw p.error;
+    appData.coachAssignments = (a.data || []).map(x => ({
+      id:x.id, coachId:x.coach_id, agentId:x.agent_id || '', agentName:x.agent_name
+    }));
+    appData.teamWeeklyPlans = (p.data || []).map(x => ({
+      id:x.id, coachId:x.coach_id,
+      coachName:(appData.teamMembers || []).find(m=>m.id===x.coach_id)?.name || x.coach_id,
+      agentName:x.agent_name, weekStart:x.week_start, weekEnd:x.week_end,
+      remotePlanned:x.remote_planned, remoteCompleted:x.remote_completed,
+      sbsPlanned:x.sbs_planned, sbsCompleted:x.sbs_completed,
+      coachingPlanned:x.coaching_planned, coachingCompleted:x.coaching_completed,
+      notes:x.notes || '', createdAt:x.created_at, updatedAt:x.updated_at
+    }));
+    saveState({syncMeta:false});
+    return true;
+  } catch (err) {
+    console.warn('Could not load coach planning tables:', err);
+    return false;
+  }
 }
 async function pushWorkspaceMetadataToSupabase(silent = false) {
 if (!sbClient) return false;
@@ -1604,9 +1687,14 @@ if (show) { sb.classList.remove('-translate-x-full'); ov.classList.add('hidden')
 else { sb.classList.add('-translate-x-full'); ov.classList.add('hidden'); }
 }
 function toggleUserRole() {
+if (!qaIsWorkspaceAdmin) {
+  appData.config.currentUserRole = 'QA Specialist';
+  showToast('Admin access is controlled by the Supabase admin allowlist.','warning');
+  renderApp();
+  return;
+}
 appData.config.currentUserRole = appData.config.currentUserRole === 'Admin' ? 'QA Specialist' : 'Admin';
-saveState();
-renderApp();
+saveState(); renderApp();
 showToast(`Switched to ${appData.config.currentUserRole} Mode`);
 }
 function navigateTo(navId) {
@@ -5409,6 +5497,37 @@ window._teamRosterPreview = [];
 window._teamRosterPreviewErrors = [];
 renderTeamDistribution();
 }
+function ensureCoachAssignmentsFromRoster() {
+  if (!Array.isArray(appData.coachAssignments)) appData.coachAssignments=[];
+  const before=appData.coachAssignments.length;
+  const existing=new Set(appData.coachAssignments.map(a=>normalizeCoachIdentity(a.agentName)));
+  (appData.teamRoster||[]).forEach(r=>{
+    const key=normalizeCoachIdentity(r.agentName);
+    if(!key || existing.has(key) || !r.qa) return;
+    const coach=(appData.teamMembers||[]).find(m=>normalizeCoachIdentity(m.name)===normalizeCoachIdentity(r.qa) || normalizeCoachIdentity(m.email)===normalizeCoachIdentity(r.qa));
+    if(coach) {
+      appData.coachAssignments.push({id:'assign-'+hashFingerprint(key),coachId:coach.id,agentId:r.id||'',agentName:r.agentName});
+      existing.add(key);
+    }
+  });
+  if(appData.coachAssignments.length!==before) saveState();
+}
+function setAgentCoachAssignment(agentName, coachId) {
+  if(appData.config.currentUserRole!=='Admin') return showToast('Only an administrator can change coach assignments.','warning');
+  const key=normalizeCoachIdentity(agentName);
+  appData.coachAssignments=(appData.coachAssignments||[]).filter(a=>normalizeCoachIdentity(a.agentName)!==key);
+  if(coachId) {
+    const coach=(appData.teamMembers||[]).find(m=>m.id===coachId);
+    if(!coach) return showToast('Select a valid coach.','warning');
+    appData.coachAssignments.push({id:'assign-'+hashFingerprint(key),coachId:coach.id,agentName:String(agentName)});
+    (appData.teamWeeklyPlans||[]).forEach(p=>{if(normalizeCoachIdentity(p.agentName)===key){p.coachId=coach.id;p.coachName=coach.name;p.updatedAt=new Date().toISOString();}});
+  }
+  saveState(); renderTeamDistribution();
+  showToast('Agent coach assignment saved. Existing weekly plans were retained and linked to the selected coach.');
+}
+function getCoachAssignedAgentNames(coachId) {
+  return (appData.coachAssignments||[]).filter(a=>a.coachId===coachId).map(a=>String(a.agentName||''));
+}
 function getWeekEndDate(weekStart) {
   const d = new Date(`${weekStart}T12:00:00`);
   if (Number.isNaN(d.getTime())) return '';
@@ -5459,6 +5578,8 @@ function saveCoachWeeklyPlan(e) {
   const weekStart=String(data.weekStart||'');
   const agentName=String(data.agentName||'').trim();
   if(!coach || !weekStart || !agentName) return showToast('Select a coach, agent and week start date.','warning');
+  if(appData.config.currentUserRole!=='Admin' && getActiveCoachContext()?.coach?.id!==coach.id) return showToast('You can only submit plans for your own coach profile.','warning');
+  if(!(appData.coachAssignments||[]).some(a=>a.coachId===coach.id && normalizeCoachIdentity(a.agentName)===normalizeCoachIdentity(agentName))) return showToast('This agent is not assigned to the selected coach. Assign the agent first.','warning');
   const entry={coachId:coach.id,coachName:coach.name,agentName,weekStart,weekEnd:getWeekEndDate(weekStart),notes:String(data.notes||'').trim(),updatedAt:new Date().toISOString()};
   for(const k of ['remote','sbs','coaching']){
     entry[`${k}Planned`]=Math.max(0,parseInt(data[`${k}Planned`]||'0',10)||0);
@@ -5522,68 +5643,36 @@ function getActiveCoachContext() {
   const emailMatch = loginEmail
     ? (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.email) === loginEmail)
     : null;
+  if (appData.config.currentUserRole === 'Admin') return null;
   if (emailMatch) return { coach: emailMatch, source: 'login-email', locked: true };
-  if (appData.config.currentUserRole !== 'Admin') {
-    let selectedId = '';
-    try { selectedId = localStorage.getItem(`qa_coach_selection_${loginEmail || 'manual'}`) || ''; } catch (e) {}
-    const selected = (appData.teamMembers || []).find(m => m.id === selectedId);
-    return { coach: selected || null, source: 'manual-selection', locked: false };
-  }
-  return null;
+  return { coach: null, source: 'unmatched-login', locked: true };
 }
-function selectCoachForCurrentSession(coachId) {
-  const loginEmail = normalizeCoachIdentity(qaAuthUser?.email);
-  try { localStorage.setItem(`qa_coach_selection_${loginEmail || 'manual'}`, String(coachId || '')); } catch (e) {}
-  renderTeamDistribution();
+function selectCoachForCurrentSession() {
+  showToast('Coach profiles are identified by the signed-in email. Ask an administrator to register your email on the coach profile.','warning');
 }
 function renderCoachDistributionView(context) {
   const mc = document.getElementById('main-content');
   const coach = context?.coach;
   if (!coach) {
-    mc.innerHTML = `<section class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
-      <h3 class="font-bold text-slate-900">Coach Team Distribution</h3>
-      <p class="text-sm text-slate-600">Choose your coach profile to view only the agents assigned to that coach on the Distribution tab.</p>
-      <label class="block text-xs font-semibold text-slate-600">Select coach name</label>
-      <select onchange="selectCoachForCurrentSession(this.value)" class="w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm">
-        <option value="">Select your coach profile…</option>
-        ${(appData.teamMembers || []).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}
-      </select>
-      <p class="text-[11px] text-slate-400">If your login email is listed on the coach profile, this selection is automatic.</p>
-    </section>`;
+    mc.innerHTML = `<section class="bg-white rounded-xl border border-amber-200 p-5 shadow-sm space-y-2"><h3 class="font-bold text-slate-900">Coach profile not linked</h3><p class="text-sm text-slate-600">Your signed-in email (<strong>${esc(qaAuthUser?.email||'unknown')}</strong>) does not match a registered coach email. Ask an administrator to add this email to your coach profile. Manual profile switching is disabled so coaches cannot open another coach's team.</p></section>`;
     return;
   }
-  const same = (a,b) => normalizeCoachIdentity(a) === normalizeCoachIdentity(b);
-  const rosterRows = (appData.teamRoster || []).filter(r =>
-    same(r.qa, coach.name) || same(r.qa, coach.email)
-  );
-  const profileRows = (appData.agentProfiles || []).filter(a => a.coachId === coach.id);
-  const byName = new Map();
-  rosterRows.forEach(r => byName.set(normalizeCoachIdentity(r.agentName), {
-    name: r.agentName, supervisor: r.supervisor || '', lob: r.lob || '',
-    channel: r.channel || '', assignment: r.qa || coach.name
-  }));
-  profileRows.forEach(a => {
-    const key = normalizeCoachIdentity(a.name);
-    if (!byName.has(key)) byName.set(key, {
-      name: a.name, supervisor: '', lob: '', channel: '', assignment: coach.name
-    });
-  });
-  const agents = Array.from(byName.values()).sort((a,b) => a.name.localeCompare(b.name));
+  const assignedNames = getCoachAssignedAgentNames(coach.id);
+  const allowed = new Set(assignedNames.map(normalizeCoachIdentity));
+  const rosterRows = (appData.teamRoster || []).filter(r => allowed.has(normalizeCoachIdentity(r.agentName)));
+  const agents = rosterRows.map(r => ({name:r.agentName,supervisor:r.supervisor||'',lob:r.lob||'',channel:r.channel||''}));
   mc.innerHTML = `<section class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div><h3 class="font-bold text-slate-900 text-base">My Assigned Team</h3>
-      <p class="text-xs text-slate-500">Showing team members assigned to <strong>${esc(coach.name)}</strong> only.</p></div>
-      <span class="rounded-full bg-indigo-50 text-indigo-700 px-3 py-1 text-xs font-bold">${agents.length} assigned agent${agents.length===1?'':'s'}</span>
-    </div>
-    ${context.source === 'manual-selection' ? `<div class="flex flex-wrap items-center gap-2"><label class="text-xs font-semibold text-slate-600">Coach profile</label><select onchange="selectCoachForCurrentSession(this.value)" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs">${(appData.teamMembers || []).map(m => `<option value="${esc(m.id)}" ${m.id===coach.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>` : `<p class="text-[11px] text-emerald-700">Coach profile matched automatically using ${esc(qaAuthUser?.email || coach.email)}.</p>`}
-    ${agents.length ? `<div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th></tr></thead><tbody>${agents.map(a => `<tr class="border-t border-slate-100"><td class="p-2 font-semibold text-slate-800">${esc(a.name)}</td><td class="p-2">${esc(a.supervisor)}</td><td class="p-2">${esc(a.lob)}</td><td class="p-2">${esc(a.channel)}</td></tr>`).join('')}</tbody></table></div>` : `<div class="rounded-lg border border-dashed border-slate-300 p-6 text-center"><p class="text-sm font-semibold text-slate-700">No agents assigned yet</p><p class="text-xs text-slate-500 mt-1">Ask an administrator to assign agents to ${esc(coach.name)} in the Team Distribution tab. The assignment is read from the roster's QA column.</p></div>`}
-  </section>${renderCoachWeeklyTrackerCards(coach.id, agents.map(a=>a.name))}`;
+    <div class="flex flex-wrap items-center justify-between gap-3"><div><h3 class="font-bold text-slate-900 text-base">My Assigned Team</h3><p class="text-xs text-slate-500">Only agents explicitly assigned to <strong>${esc(coach.name)}</strong> are shown.</p></div><span class="rounded-full bg-indigo-50 text-indigo-700 px-3 py-1 text-xs font-bold">${agents.length} assigned agents</span></div>
+    <p class="text-[11px] text-emerald-700">Coach profile matched to signed-in email: ${esc(qaAuthUser?.email||'')}</p>
+    ${agents.length ? `<div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th></tr></thead><tbody>${agents.map(a=>`<tr class="border-t border-slate-100"><td class="p-2 font-semibold">${esc(a.name)}</td><td class="p-2">${esc(a.supervisor)}</td><td class="p-2">${esc(a.lob)}</td><td class="p-2">${esc(a.channel)}</td></tr>`).join('')}</tbody></table></div>`:`<p class="text-xs text-slate-500 border border-dashed rounded-lg p-5 text-center">No agents are assigned to your coach profile yet.</p>`}
+  </section>${renderCoachWeeklyTrackerCards(coach.id, assignedNames)}`;
 }
 
 function renderTeamDistribution() {
 const mc = document.getElementById('main-content');
 const coachContext = getActiveCoachContext();
 if (coachContext) { renderCoachDistributionView(coachContext); return; }
+ensureCoachAssignmentsFromRoster();
 const f = getTabFilter('team-distribution');
 const curQ = f.tdQuarter || appData.config.currentQuarter;
 const hasRange = Boolean(f.dateStart || f.dateEnd);
@@ -5615,7 +5704,7 @@ mc.innerHTML = `
 <div class="space-y-2"><label class="block text-xs font-semibold text-slate-600">Or paste copied table (including headers)</label><textarea id="td-roster-paste" rows="3" placeholder="Agent Name&#9;Supervisor&#9;LOB&#9;LOB&#9;QA" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea><button type="button" onclick="previewPastedTeamRoster()" class="rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-semibold px-3 py-2">Apply pasted assignments</button></div>
 </div>
 ${(window._teamRosterPreview || []).length ? `<div class="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><strong class="text-xs text-indigo-900">Import preview: ${window._teamRosterPreview.length} valid rows</strong><div class="flex flex-wrap items-center gap-2"><select id="td-roster-mode" class="text-xs rounded-lg border border-slate-300 px-2 py-1.5"><option value="merge">Merge / update matching agents</option><option value="replace">Replace existing roster</option></select><button type="button" onclick="commitTeamRosterImport()" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-3 py-1.5">Import ${window._teamRosterPreview.length} rows</button><button type="button" onclick="clearTeamRosterPreview()" class="rounded-lg border border-slate-300 bg-white text-slate-600 text-xs px-3 py-1.5">Cancel</button></div></div><div class="overflow-x-auto max-h-56"><table class="min-w-full text-xs"><thead class="bg-white text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th><th class="p-2 text-left">QA</th></tr></thead><tbody>${window._teamRosterPreview.slice(0,100).map(r => `<tr class="border-t border-indigo-100"><td class="p-2">${esc(r.agentName)}</td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2">${esc(r.qa)}</td></tr>`).join('')}</tbody></table></div>${window._teamRosterPreview.length > 100 ? `<p class="text-[11px] text-slate-500">Showing first 100 rows in preview; all ${window._teamRosterPreview.length} rows will be imported.</p>` : ''}${(window._teamRosterPreviewErrors || []).length ? `<p class="text-[11px] text-amber-700">${window._teamRosterPreviewErrors.slice(0,5).map(esc).join(' • ')}</p>` : ''}</div>` : ''}
-${(appData.teamRoster || []).length ? `<div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th><th class="p-2 text-left">QA</th></tr></thead><tbody>${appData.teamRoster.map(r => `<tr class="border-t border-slate-100"><td class="p-2 font-semibold text-slate-800">${esc(r.agentName)}</td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2">${esc(r.qa)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-xs text-slate-400">No team roster uploaded yet.</p>`}
+${(appData.teamRoster || []).length ? `<div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th><th class="p-2 text-left">Assign Coach</th></tr></thead><tbody>${appData.teamRoster.map(r => {const a=(appData.coachAssignments||[]).find(x=>normalizeCoachIdentity(x.agentName)===normalizeCoachIdentity(r.agentName));return `<tr class="border-t border-slate-100"><td class="p-2 font-semibold text-slate-800">${esc(r.agentName)}</td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2"><select onchange="setAgentCoachAssignment('${esc(r.agentName).replace(/'/g, '&#39;')}',this.value)" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">Unassigned</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${a?.coachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></td></tr>`;}).join('')}</tbody></table></div>` : `<p class="text-xs text-slate-400">No team roster uploaded yet.</p>`}
 </div>
 <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
 <div class="flex flex-wrap items-center gap-2">
@@ -5676,7 +5765,7 @@ ${p.date ? `<p class="text-[11px] text-slate-400">Assigned: ${esc(p.date)}</p>` 
    return `<form id="coach-weekly-plan-form" onsubmit="saveCoachWeeklyPlan(event)" class="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3 space-y-3">
     <input type="hidden" name="entryId" value="${esc(plan.id||'')}"/>
     <div class="flex flex-wrap items-center justify-between gap-2"><div><h4 class="text-xs font-bold text-slate-900">${selectedPlan?'Edit weekly plan':'Create / update weekly plan'}</h4><p class="text-[11px] text-slate-500">Choose a coach and week. Saving again updates the same weekly plan, so it can be maintained during the week.</p></div>${selectedPlan?'<button type="button" onclick="cancelCoachWeeklyPlanEdit()" class="text-xs text-slate-600 underline">Cancel edit</button>':''}</div>
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2"><div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${selectedCoachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">AGENT</label><select name="agentName" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${trackerAgentNames.map(n=>`<option value="${esc(n)}" ${selectedAgent===n?'selected':''}>${esc(n)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK STARTING</label><input name="weekStart" type="date" required value="${esc(plan.weekStart||weekStart)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div></div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2"><div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${selectedCoachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">AGENT</label><select name="agentName" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${getCoachAssignedAgentNames(selectedCoachId).map(n=>`<option value="${esc(n)}" ${selectedAgent===n?'selected':''}>${esc(n)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK STARTING</label><input name="weekStart" type="date" required value="${esc(plan.weekStart||weekStart)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div></div>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
       ${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 bg-white p-3 space-y-2"><strong class="text-xs text-slate-800">${label}</strong><div class="grid grid-cols-2 gap-2"><label class="text-[10px] text-slate-500">Weekly target<input name="${k}Planned" type="number" min="0" step="1" value="${Number(plan[`${k}Planned`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed so far<input name="${k}Completed" type="number" min="0" step="1" value="${Number(plan[`${k}Completed`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label></div><div class="flex justify-between text-[10px]"><span class="text-slate-500">Progress</span><strong id="weekly-${k}-pct">${(Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0)}%</strong></div><div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-${k}-progress" class="h-full bg-indigo-600 rounded-full" style="width:${Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0}%"></div></div></div>`).join('')}
     </div>
@@ -6148,6 +6237,17 @@ renderProfilesView = function() {
 
 let qaAuthUser = null;
 let qaAuthMode = 'signin';
+let qaIsWorkspaceAdmin = false;
+async function resolveSupabaseWorkspaceRole() {
+  qaIsWorkspaceAdmin=false;
+  if(!sbClient || !qaAuthUser?.email) { appData.config.currentUserRole='QA Specialist'; return false; }
+  const email=normalizeCoachIdentity(qaAuthUser.email);
+  const {data,error}=await sbClient.from('qa_workspace_admins').select('admin_email').eq('workspace_id',sbConfig.workspaceId).eq('admin_email',email).maybeSingle();
+  if(error) { console.warn('Admin allowlist lookup:',error); }
+  qaIsWorkspaceAdmin=Boolean(data?.admin_email);
+  appData.config.currentUserRole=qaIsWorkspaceAdmin?'Admin':'QA Specialist';
+  return qaIsWorkspaceAdmin;
+}
 function renderAuthScreen(message='') {
   let root=document.getElementById('qa-auth-gate');
   if(!root){root=document.createElement('div');root.id='qa-auth-gate';root.className='fixed inset-0 z-[100] bg-slate-950 flex items-center justify-center p-4';document.body.appendChild(root);}
@@ -6156,7 +6256,7 @@ function renderAuthScreen(message='') {
 async function signInWithGoogle(){if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');try{const {error}=await sbClient.auth.signInWithOAuth({provider:'google',options:{redirectTo:window.location.href.split('#')[0]}});if(error)renderAuthScreen(error.message);}catch(e){renderAuthScreen(e.message);}}
 async function submitEmailAuth(e){e.preventDefault();if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');const f=e.currentTarget,email=f.elements.email.value.trim(),password=f.elements.password.value;if(qaAuthMode==='signup'&&password!==f.elements.confirmPassword.value)return renderAuthScreen('The passwords do not match.');try{const result=qaAuthMode==='signup'?await sbClient.auth.signUp({email,password,options:{emailRedirectTo:window.location.href.split('#')[0]}}):await sbClient.auth.signInWithPassword({email,password});if(result.error)return renderAuthScreen(result.error.message);if(qaAuthMode==='signup'&&!result.data.session)return renderAuthScreen('Account created. Check your email to confirm your account, then sign in.');qaAuthUser=result.data.user;await startAuthenticatedWorkspace();}catch(err){renderAuthScreen(err.message);}}
 async function signOutQaUser(){if(sbClient)await sbClient.auth.signOut();qaAuthUser=null;renderAuthScreen();}
-async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}renderApp();const idbSaved=await idbLoadState();if(idbSaved){appData=normalizeLoadedState(idbSaved);renderApp();}if(sbClient&&sbConfig.autoSync)await pullAllDataFromSupabase(true);}
+async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);await loadCoachPlanningFromSupabase();}}renderApp();}
 async function bootApp() {
 initSupabaseClient();
 if(!sbClient){renderAuthScreen('Cloud authentication requires a configured Supabase connection.');return;}

@@ -5491,8 +5491,99 @@ function deleteCoachWeeklyPlan(id) {
   if(window._coachWeeklyPlanEditId===id) window._coachWeeklyPlanEditId=null;
   saveState();renderTeamDistribution();showToast('Weekly plan deleted.');
 }
+
+
+function saveCoachWeeklyPlanCard(id) {
+  const plan=(appData.teamWeeklyPlans||[]).find(x=>x.id===id);
+  if(!plan) return showToast('Weekly tracker row was not found.','warning');
+  for(const k of ['remote','sbs','coaching']) {
+    const planned=Math.max(0,parseInt(document.getElementById(`wp-${id}-${k}-planned`)?.value||'0',10)||0);
+    const completed=Math.max(0,parseInt(document.getElementById(`wp-${id}-${k}-completed`)?.value||'0',10)||0);
+    if(completed>planned) return showToast(`${k==='remote'?'Remote Audits':k==='sbs'?'SBS Audits':'Coaching Sessions'} completed cannot exceed its target.`,'warning');
+    plan[`${k}Planned`]=planned; plan[`${k}Completed`]=completed;
+  }
+  plan.notes=String(document.getElementById(`wp-${id}-notes`)?.value||'').trim();
+  plan.updatedAt=new Date().toISOString();
+  saveState(); renderTeamDistribution();
+  showToast('Weekly tracker updated successfully.');
+}
+function renderCoachWeeklyTrackerCards(coachId, agentNames) {
+  const allowed=new Set((agentNames||[]).map(normalizeCoachIdentity));
+  const rows=(appData.teamWeeklyPlans||[]).filter(p=>p.coachId===coachId && (!allowed.size || allowed.has(normalizeCoachIdentity(p.agentName)))).sort((a,b)=>String(b.weekStart||'').localeCompare(String(a.weekStart||'')));
+  if(!rows.length) return `<div class="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No submitted weekly trackers yet. Create the weekly plan from the Admin Distribution view.</div>`;
+  return `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div><h3 class="font-bold text-slate-900 text-sm">My Weekly Plan – Submitted Tracker</h3><p class="text-xs text-slate-500">Update targets, completed counts and notes directly below, then save the row. No need to open a separate card editor.</p></div>${rows.map(p=>{const pr=weeklyPlanProgress(p);return `<div class="rounded-xl border border-indigo-100 bg-slate-50 p-3 space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><strong class="text-sm text-slate-900">${esc(p.agentName)}</strong><p class="text-[11px] text-slate-500">Week: ${esc(p.weekStart)} – ${esc(p.weekEnd||getWeekEndDate(p.weekStart))}</p></div><span class="text-xs font-bold text-indigo-700">${pr.pct}% complete</span></div><div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg bg-white border border-slate-200 p-2"><strong class="text-[11px]">${label}</strong><div class="grid grid-cols-2 gap-2 mt-2"><label class="text-[10px] text-slate-500">Target<input id="wp-${esc(p.id)}-${k}-planned" type="number" min="0" step="1" value="${Number(p[k+'Planned']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed<input id="wp-${esc(p.id)}-${k}-completed" type="number" min="0" step="1" value="${Number(p[k+'Completed']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label></div></div>`).join('')}</div><label class="block text-[10px] font-semibold text-slate-500">NOTES / SUPPORT REQUIRED<textarea id="wp-${esc(p.id)}-notes" rows="2" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${esc(p.notes||'')}</textarea></label><div class="flex flex-wrap items-center justify-between gap-2"><span class="text-[10px] text-slate-500">Last updated: ${p.updatedAt?new Date(p.updatedAt).toLocaleString(): 'Not recorded'}</span><button type="button" onclick="saveCoachWeeklyPlanCard('${esc(p.id)}')" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">Save tracker updates</button></div></div>`}).join('')}</section>`;
+}
+
+function normalizeCoachIdentity(value) {
+  return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+function getActiveCoachContext() {
+  const loginEmail = normalizeCoachIdentity(qaAuthUser?.email);
+  const emailMatch = loginEmail
+    ? (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.email) === loginEmail)
+    : null;
+  if (emailMatch) return { coach: emailMatch, source: 'login-email', locked: true };
+  if (appData.config.currentUserRole !== 'Admin') {
+    let selectedId = '';
+    try { selectedId = localStorage.getItem(`qa_coach_selection_${loginEmail || 'manual'}`) || ''; } catch (e) {}
+    const selected = (appData.teamMembers || []).find(m => m.id === selectedId);
+    return { coach: selected || null, source: 'manual-selection', locked: false };
+  }
+  return null;
+}
+function selectCoachForCurrentSession(coachId) {
+  const loginEmail = normalizeCoachIdentity(qaAuthUser?.email);
+  try { localStorage.setItem(`qa_coach_selection_${loginEmail || 'manual'}`, String(coachId || '')); } catch (e) {}
+  renderTeamDistribution();
+}
+function renderCoachDistributionView(context) {
+  const mc = document.getElementById('main-content');
+  const coach = context?.coach;
+  if (!coach) {
+    mc.innerHTML = `<section class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+      <h3 class="font-bold text-slate-900">Coach Team Distribution</h3>
+      <p class="text-sm text-slate-600">Choose your coach profile to view only the agents assigned to that coach on the Distribution tab.</p>
+      <label class="block text-xs font-semibold text-slate-600">Select coach name</label>
+      <select onchange="selectCoachForCurrentSession(this.value)" class="w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm">
+        <option value="">Select your coach profile…</option>
+        ${(appData.teamMembers || []).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}
+      </select>
+      <p class="text-[11px] text-slate-400">If your login email is listed on the coach profile, this selection is automatic.</p>
+    </section>`;
+    return;
+  }
+  const same = (a,b) => normalizeCoachIdentity(a) === normalizeCoachIdentity(b);
+  const rosterRows = (appData.teamRoster || []).filter(r =>
+    same(r.qa, coach.name) || same(r.qa, coach.email)
+  );
+  const profileRows = (appData.agentProfiles || []).filter(a => a.coachId === coach.id);
+  const byName = new Map();
+  rosterRows.forEach(r => byName.set(normalizeCoachIdentity(r.agentName), {
+    name: r.agentName, supervisor: r.supervisor || '', lob: r.lob || '',
+    channel: r.channel || '', assignment: r.qa || coach.name
+  }));
+  profileRows.forEach(a => {
+    const key = normalizeCoachIdentity(a.name);
+    if (!byName.has(key)) byName.set(key, {
+      name: a.name, supervisor: '', lob: '', channel: '', assignment: coach.name
+    });
+  });
+  const agents = Array.from(byName.values()).sort((a,b) => a.name.localeCompare(b.name));
+  mc.innerHTML = `<section class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div><h3 class="font-bold text-slate-900 text-base">My Assigned Team</h3>
+      <p class="text-xs text-slate-500">Showing team members assigned to <strong>${esc(coach.name)}</strong> only.</p></div>
+      <span class="rounded-full bg-indigo-50 text-indigo-700 px-3 py-1 text-xs font-bold">${agents.length} assigned agent${agents.length===1?'':'s'}</span>
+    </div>
+    ${context.source === 'manual-selection' ? `<div class="flex flex-wrap items-center gap-2"><label class="text-xs font-semibold text-slate-600">Coach profile</label><select onchange="selectCoachForCurrentSession(this.value)" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs">${(appData.teamMembers || []).map(m => `<option value="${esc(m.id)}" ${m.id===coach.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>` : `<p class="text-[11px] text-emerald-700">Coach profile matched automatically using ${esc(qaAuthUser?.email || coach.email)}.</p>`}
+    ${agents.length ? `<div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th></tr></thead><tbody>${agents.map(a => `<tr class="border-t border-slate-100"><td class="p-2 font-semibold text-slate-800">${esc(a.name)}</td><td class="p-2">${esc(a.supervisor)}</td><td class="p-2">${esc(a.lob)}</td><td class="p-2">${esc(a.channel)}</td></tr>`).join('')}</tbody></table></div>` : `<div class="rounded-lg border border-dashed border-slate-300 p-6 text-center"><p class="text-sm font-semibold text-slate-700">No agents assigned yet</p><p class="text-xs text-slate-500 mt-1">Ask an administrator to assign agents to ${esc(coach.name)} in the Team Distribution tab. The assignment is read from the roster's QA column.</p></div>`}
+  </section>${renderCoachWeeklyTrackerCards(coach.id, agents.map(a=>a.name))}`;
+}
+
 function renderTeamDistribution() {
 const mc = document.getElementById('main-content');
+const coachContext = getActiveCoachContext();
+if (coachContext) { renderCoachDistributionView(coachContext); return; }
 const f = getTabFilter('team-distribution');
 const curQ = f.tdQuarter || appData.config.currentQuarter;
 const hasRange = Boolean(f.dateStart || f.dateEnd);
@@ -5594,7 +5685,7 @@ ${p.date ? `<p class="text-[11px] text-slate-400">Assigned: ${esc(p.date)}</p>` 
     <button type="submit" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">${selectedPlan?'Save weekly updates':'Save weekly plan'}</button>
    </form>
    <div class="space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><h4 class="text-xs font-bold text-slate-800">Coach weekly progress – ${esc(weekStart)}</h4><span class="text-[10px] text-slate-500">${allVisible.length} coach plan(s)</span></div>
-   ${allVisible.length?allVisible.map(p=>{const pr=weeklyPlanProgress(p);return `<div class="rounded-lg border border-slate-200 p-3 space-y-2"><div class="flex flex-wrap justify-between items-center gap-2"><div><strong class="text-xs">${esc(p.agentName||'Agent not selected')}</strong><p class="text-[10px] text-slate-500">Coach: ${esc(p.coachName||p.coachId)}</p></div><span class="text-xs font-bold text-indigo-700">${pr.pct}% overall</span></div><div class="h-2.5 rounded-full bg-slate-100 overflow-hidden"><div class="h-full bg-indigo-600 rounded-full" style="width:${pr.pct}%"></div></div><div class="grid grid-cols-3 gap-2 text-[10px] text-slate-600"><span>Remote: ${p.remoteCompleted||0}/${p.remotePlanned||0}</span><span>SBS: ${p.sbsCompleted||0}/${p.sbsPlanned||0}</span><span>Coaching: ${p.coachingCompleted||0}/${p.coachingPlanned||0}</span></div>${p.notes?`<p class="text-[11px] text-slate-500 whitespace-pre-wrap">${esc(p.notes)}</p>`:''}<div class="flex gap-3 text-xs"><button type="button" onclick="editCoachWeeklyPlan('${p.id}')" class="text-indigo-600 underline">Edit weekly plan</button><button type="button" onclick="deleteCoachWeeklyPlan('${p.id}')" class="text-rose-600 underline">Delete</button></div></div>`}).join(''):'<p class="text-xs text-slate-400 rounded-lg border border-dashed p-4 text-center">No weekly plans entered for this coach / agent / week yet.</p>'}
+   ${allVisible.length?allVisible.map(p=>{const pr=weeklyPlanProgress(p);return `<div class="rounded-lg border border-slate-200 p-3 space-y-3"><div class="flex flex-wrap justify-between items-center gap-2"><div><strong class="text-xs">${esc(p.agentName||'Agent not selected')}</strong><p class="text-[10px] text-slate-500">Coach: ${esc(p.coachName||p.coachId)} · Week: ${esc(p.weekStart)}</p></div><span class="text-xs font-bold text-indigo-700">${pr.pct}% overall</span></div><div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 p-2"><strong class="text-[10px]">${label}</strong><div class="grid grid-cols-2 gap-2 mt-2"><label class="text-[10px] text-slate-500">Target<input id="wp-${esc(p.id)}-${k}-planned" type="number" min="0" step="1" value="${Number(p[k+'Planned']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed<input id="wp-${esc(p.id)}-${k}-completed" type="number" min="0" step="1" value="${Number(p[k+'Completed']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label></div></div>`).join('')}</div><label class="block text-[10px] font-semibold text-slate-500">NOTES / BARRIERS / SUPPORT REQUIRED<textarea id="wp-${esc(p.id)}-notes" rows="2" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">${esc(p.notes||'')}</textarea></label><div class="flex flex-wrap justify-between items-center gap-2"><button type="button" onclick="saveCoachWeeklyPlanCard('${esc(p.id)}')" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">Save tracker updates</button><button type="button" onclick="deleteCoachWeeklyPlan('${esc(p.id)}')" class="text-rose-600 underline text-xs">Delete plan</button></div></div>`}).join(''):'<p class="text-xs text-slate-400 rounded-lg border border-dashed p-4 text-center">No weekly plans entered for this coach / agent / week yet.</p>'}
    </div>`;
  })()}
 </section>`;

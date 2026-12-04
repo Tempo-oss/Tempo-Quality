@@ -339,7 +339,7 @@ const KPI_TEMPLATE = [
 { category: '2. Coaching & Development Impact', name: 'Agent Performance Improvement Post-Coaching', description: 'Measuring improvement in QA scores after coaching.', targetText: '80%+ of coached agents improve', target: 80, unit: '%', weight: 10, inverse: false },
 { category: '2. Coaching & Development Impact', name: 'Coaching Session Completion Rate', description: 'Ensuring all assigned coaching sessions are conducted.', targetText: '100% (Completed coaching sessions / Assigned sessions × 100%)', target: 100, unit: '%', weight: 5, inverse: false },
 { category: '2. Coaching & Development Impact', name: 'Coaching Sessions Observation', description: 'Average quality score across observed coaching sessions.', targetText: '90% Average of Attended sessions', target: 90, unit: '%', weight: 10, inverse: false },
-{ category: '2. Coaching & Development Impact', name: 'Role plays and SBS completion', description: 'Completion of scheduled role plays and side-by-side sessions.', targetText: '100% Completion', target: 100, unit: '%', weight: 5, inverse: false },
+{ category: '2. Coaching & Development Impact', name: 'Role plays and SBS completion', description: 'Completion of scheduled role plays and side-by-side sessions. SBS completion is calculated from completed SBS records imported through the QA Dashboard.', targetText: '100% Completion', target: 100, unit: '%', weight: 5, inverse: false, autoKey: 'sbs' },
 { category: '3. Continuous Improvement (20%)', name: 'Handled Tickets (Month)', description: 'Number of tickets handled per month by QA coaches to model best practices.', targetText: '4/Week (16/Month)', target: 16, unit: 'tickets', weight: 5, inverse: false, autoKey: 'tickets' },
 { category: '3. Continuous Improvement (20%)', name: 'SKV', description: 'Monthly knowledge/skills assessment performance.', targetText: 'Scoring above 90% in the monthly knowledge/skills assessment', target: 90, unit: '%', weight: 5, inverse: false },
 { category: '4. Business COC (20%)', name: 'Professionalism & Conduct', description: 'Effective communication, policy adherence, positive QA representation, conflict resolution, and 98%+ attendance/adherence.', targetText: '98%+ attendance/adherence & conduct standards', target: 98, unit: '%', weight: 10, inverse: false },
@@ -2687,6 +2687,11 @@ const colStatus = findCol('Ticket_Status', 'ticket_status');
 const colMon = findCol('Monitoring_Type', 'monitoring_type');
 const colTopic = findCol('Interaction_Related_To', 'interaction_related_to');
 const colRet = findCol('retained_yes_no');
+// Optional SBS fields in the same QA Dashboard upload. Supports explicit completion columns
+// and session-type + session-status exports without requiring a separate SBS upload.
+const colSbsFlag = findCol('SBS Completed', 'Completed SBS', 'SBS Status', 'SBS Completion', 'SBS Done', 'Side by Side Completed', 'Side-by-Side Completed', 'Side by Side Status', 'Side-by-Side Status', 'SBS');
+const colSessionType = findCol('Session Type', 'Activity Type', 'Record Type', 'Coaching Type', 'Monitoring Type', 'Activity');
+const colSessionStatus = findCol('Session Status', 'Completion Status', 'SBS Completion Status');
 const attrCols = schema.attributes.map((attr) => ({
 ...attr,
 valIdx: findCol(attr.key),
@@ -2716,6 +2721,12 @@ const hasComm = isMeaningfulComment(comm);
 if (isNo) failedAttributes.push({ key: ac.key, label: ac.label, comp: ac.comp, status: 'No', isFailed: true, comment: hasComm ? comm : '' });
 else if (hasComm) commentedAttributes.push({ key: ac.key, label: ac.label, comp: ac.comp, status: val || 'Yes', isFailed: false, comment: comm });
 }
+const sbsFlagRaw = readCell(row, colSbsFlag);
+const sessionTypeRaw = readCell(row, colSessionType);
+const sessionStatusRaw = readCell(row, colSessionStatus);
+const sbsRecord = Boolean(sbsFlagRaw) || /\bsbs\b|side[ -]?by[ -]?side/i.test(sessionTypeRaw);
+const sbsValue = String(sbsFlagRaw || sessionStatusRaw).trim().toLowerCase();
+const sbsCompleted = sbsRecord && (/^(completed|complete|done|yes|true|1|100%|passed)$/i.test(sbsValue) || (sbsFlagRaw && Number(sbsFlagRaw) > 0));
 const rec = {
 id: '',
 sheet,
@@ -2723,6 +2734,8 @@ conversationId: convId || `ROW-${r}`,
 agentName: agentName || 'Unknown Agent',
 agentEmail: email,
 takerName: readCell(row, colTaker),
+sbsRecord,
+sbsCompleted,
 url: readCell(row, colUrl),
 date: dateStr,
 channel: readCell(row, colChan) || 'Unspecified',
@@ -2790,6 +2803,7 @@ imported.length = 0;
 imported.push(...trulyNew);
 }
 appData.rawEvaluations = combinedList;
+const sbsKpisUpdated = syncSbsKpisFromQaDashboard();
 uiState.selectedAgents = [];
 uiState.qaDataset = 'Combined';
 uiState.mtdTeam = sheet;
@@ -2807,7 +2821,7 @@ showToast(`Saved ${imported.length.toLocaleString()} locally, but Supabase sync 
 closeModal();
 renderQaDashboard();
 const dupeNote = exactDupesRemoved > 0 ? ` (${exactDupesRemoved.toLocaleString()} exact duplicate${exactDupesRemoved === 1 ? '' : 's'} removed)` : '';
-showToast(`Imported ${imported.length.toLocaleString()} unique ${schema.label} audits${dupeNote}${cappedNotice}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
+showToast(`Imported ${imported.length.toLocaleString()} unique ${schema.label} audits${dupeNote}${cappedNotice}${sbsKpisUpdated ? ` • refreshed SBS KPI for ${sbsKpisUpdated} specialist/month group(s)` : ''}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
 };
 if (fileInput && fileInput.files && fileInput.files[0]) {
 const file = fileInput.files[0];
@@ -4336,6 +4350,42 @@ showToast('Handled ticket logged!');
 // =========================================================================
 // 8. INDIVIDUAL KPIS & TRIADS (12-KPI Weighted Scorecard + Submission Months)
 // =========================================================================
+function syncSbsKpisFromQaDashboard() {
+// Taker_Name identifies the QA specialist who completed/logged the SBS record.
+const memberByName = new Map(appData.teamMembers.map((m) => [String(m.name || '').trim().toLowerCase(), m]));
+const grouped = new Map();
+appData.rawEvaluations.forEach((e) => {
+if (!e.sbsRecord || !e.takerName || !e.date) return;
+const member = memberByName.get(String(e.takerName).trim().toLowerCase());
+const monthKey = String(e.date).slice(0, 7);
+if (!member || !/^\d{4}-\d{2}$/.test(monthKey)) return;
+const key = `${member.id}::${monthKey}`;
+if (!grouped.has(key)) grouped.set(key, { member, monthKey, total: 0, completed: 0 });
+const g = grouped.get(key);
+g.total++;
+if (e.sbsCompleted) g.completed++;
+});
+let updated = 0;
+grouped.forEach((g) => {
+let kpi = appData.kpis.find((k) => k.memberId === g.member.id && k.month === g.monthKey && (k.autoKey === 'sbs' || k.name === 'Role plays and SBS completion'));
+if (!kpi) {
+const year = Number(g.monthKey.slice(0, 4));
+const monthCode = g.monthKey.slice(5, 7);
+const defaults = buildDefaultKpisForMember(g.member.id, year, monthCode);
+appData.kpis.push(...defaults);
+kpi = defaults.find((k) => k.autoKey === 'sbs' || k.name === 'Role plays and SBS completion');
+}
+if (kpi) {
+kpi.autoKey = 'sbs';
+kpi.actual = Math.round((g.completed / g.total) * 1000) / 10;
+kpi.sbsCompletedCount = g.completed;
+kpi.sbsRecordCount = g.total;
+kpi.updatedAt = new Date().toISOString().slice(0, 10);
+updated++;
+}
+});
+return updated;
+}
 function renderIndividualKpis(memberId) {
 const mc = document.getElementById('main-content');
 const m = appData.teamMembers.find((x) => x.id === memberId) || appData.teamMembers[0];
@@ -4373,7 +4423,7 @@ mc.innerHTML = `
 <div class="flex flex-wrap items-center gap-2">
 ${tabYearSelectHtml(tabKey, `renderIndividualKpis('${m.id}')`, false)}
 <button onclick="setTabFilter('${tabKey}','editingMonths',!getTabFilter('${tabKey}').editingMonths); renderIndividualKpis('${m.id}')" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">Choose Submission Months</button>
-<button onclick="syncLiveMemberKpis('${m.id}','${monthKey}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Sync Live ATA/Cal/Tickets</button>
+<button onclick="syncLiveMemberKpis('${m.id}','${monthKey}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Sync Live ATA/Cal/Tickets/SBS</button>
 <button onclick="exportMemberKpis('${m.id}','${monthKey}')" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700">Export CSV</button>
 </div>
 </div>
@@ -4470,6 +4520,7 @@ if (k.autoKey === 'ata' && ataRows.length) k.actual = Math.round((ataRows.reduce
 if (k.autoKey === 'calibration' && calRows.length) k.actual = Math.round((calRows.reduce((s, c) => s + Number(c.scores[memberId]), 0) / calRows.length) * 10) / 10;
 if (k.autoKey === 'tickets' && tktCnt > 0) k.actual = tktCnt;
 });
+syncSbsKpisFromQaDashboard();
 saveState();
 renderIndividualKpis(memberId);
 showToast(`Synced live ATA, Calibration & Tickets data for ${m.name} (${monthKey}).`);

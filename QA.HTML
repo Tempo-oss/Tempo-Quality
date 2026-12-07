@@ -3039,6 +3039,7 @@ else if (hasComm) commentedAttributes.push({ key: ac.key, label: ac.label, comp:
 const sbsFlagRaw = readCell(row, colSbsFlag);
 const sessionTypeRaw = readCell(row, colSessionType);
 const sessionStatusRaw = readCell(row, colSessionStatus);
+const monitoringTypeRaw = readCell(row, colMon);
 const sbsRecord = Boolean(sbsFlagRaw) || /\bsbs\b|side[ -]?by[ -]?side/i.test(sessionTypeRaw);
 const sbsValue = String(sbsFlagRaw || sessionStatusRaw).trim().toLowerCase();
 const sbsCompleted = sbsRecord && (/^(completed|complete|done|yes|true|1|100%|passed)$/i.test(sbsValue) || (sbsFlagRaw && Number(sbsFlagRaw) > 0));

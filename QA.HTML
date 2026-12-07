@@ -426,7 +426,8 @@ ataAudits: [],
 kpis,
 triads: [],
 agentGroups: [],
-agentProfiles: []
+agentProfiles: [],
+accessUsers: []
 };
 }
 function normalizeLoadedState(parsed) {
@@ -455,7 +456,8 @@ ataAudits: dedupedAta,
 kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
 triads: Array.isArray(parsed.triads) ? parsed.triads : [],
 agentGroups: Array.isArray(parsed.agentGroups) ? parsed.agentGroups : [],
-agentProfiles: Array.isArray(parsed.agentProfiles) ? parsed.agentProfiles : []
+agentProfiles: Array.isArray(parsed.agentProfiles) ? parsed.agentProfiles : [],
+accessUsers: Array.isArray(parsed.accessUsers) ? parsed.accessUsers : []
 };
 }
 // -------------------------------------------------------------------------
@@ -722,6 +724,46 @@ create policy "Workspace admins can manage coach profiles"
     exists (
       select 1 from public.qa_workspace_admins a
       where a.workspace_id = qa_coach_profiles.workspace_id
+        and lower(a.admin_email) = lower(auth.jwt() ->> 'email')
+    )
+  );
+
+-- Admin-managed access directory for Coaches, Associates, and Team Leaders.
+create table if not exists public.qa_user_access (
+  workspace_id text not null default 'default',
+  user_email text not null,
+  display_name text not null,
+  access_role text not null check (access_role in ('Coach','Associate','Team Leader')),
+  allowed_tabs text[] not null default '{}',
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, user_email)
+);
+alter table public.qa_user_access enable row level security;
+drop policy if exists "Users can read own access profile" on public.qa_user_access;
+create policy "Users can read own access profile" on public.qa_user_access
+  for select to authenticated
+  using (
+    lower(user_email) = lower(auth.jwt() ->> 'email')
+    or exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_user_access.workspace_id
+        and lower(a.admin_email) = lower(auth.jwt() ->> 'email')
+    )
+  );
+drop policy if exists "Workspace admins manage user access" on public.qa_user_access;
+create policy "Workspace admins manage user access" on public.qa_user_access
+  for all to authenticated
+  using (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_user_access.workspace_id
+        and lower(a.admin_email) = lower(auth.jwt() ->> 'email')
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_user_access.workspace_id
         and lower(a.admin_email) = lower(auth.jwt() ->> 'email')
     )
   );
@@ -1771,6 +1813,9 @@ saveState(); renderApp();
 showToast(`Switched to ${appData.config.currentUserRole} Mode`);
 }
 function navigateTo(navId) {
+const allowed = getAllowedTabsForCurrentUser();
+const permitted = appData.config.currentUserRole === 'Admin' || allowed.includes(navId) || (navId.startsWith('kpi-') && allowed.includes('kpi'));
+if (!permitted) { showToast('You do not have permission to access this section.', 'error'); return; }
 uiState.activeNav = navId;
 toggleMobileSidebar(false);
 renderApp();
@@ -1850,6 +1895,72 @@ targetNav: 'wins-calibration'
 });
 return alerts;
 }
+const ACCESS_TAB_OPTIONS = [
+  ['overview','Home – QA Overview'],['qa-dashboard','QA Dashboard'],['ata','ATA Audit Tracker'],
+  ['handled-tickets','QA Handled Tickets'],['mx-calibration','MX Calibration'],['wins-calibration','Wins Calibration'],
+  ['team-distribution','Team Distribution'],['profiles','Performance Profiles'],['kpi','KPIs & Triads'],
+  ['reports','Reports & Exports'],['tasks','Tasks & Compliance']
+];
+function getAllowedTabsForCurrentUser() {
+  if (appData.config.currentUserRole === 'Admin') return ACCESS_TAB_OPTIONS.map(x => x[0]).concat(['settings']);
+  const email = normalizeCoachIdentity(qaAuthUser?.email || '');
+  const record = (appData.accessUsers || []).find(x => normalizeCoachIdentity(x.user_email || x.email) === email);
+  if (record) return Array.isArray(record.allowed_tabs) ? record.allowed_tabs : [];
+  // Legacy coach profiles retain their existing coach experience until migrated into the access directory.
+  if (appData.config.currentUserRole === 'Coach') return ['overview','team-distribution','profiles','kpi','tasks'];
+  return [];
+}
+async function refreshManagedAccessUsers() {
+  if (!sbClient || !qaIsWorkspaceAdmin) return;
+  const { data, error } = await sbClient.from('qa_user_access').select('*').eq('workspace_id', sbConfig.workspaceId || 'default').order('display_name');
+  if (error) { console.warn('Could not load user access directory:', error); return; }
+  appData.accessUsers = data || [];
+  saveState({syncMeta:false});
+}
+function readCheckedTabs(prefix) {
+  return ACCESS_TAB_OPTIONS.filter(([id]) => document.getElementById(`${prefix}-tab-${id}`)?.checked).map(([id]) => id);
+}
+async function saveManagedUserAccess(email, name, role, tabs, oldEmail = '') {
+  if (!qaIsWorkspaceAdmin || !sbClient) return showToast('Admin access and an active Supabase connection are required.', 'error');
+  email = normalizeCoachIdentity(email);
+  name = String(name || '').trim();
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showToast('Enter a valid name and work email.', 'error');
+  if (!['Coach','Associate','Team Leader'].includes(role)) return showToast('Choose a valid access role.', 'error');
+  const payload = {workspace_id:sbConfig.workspaceId || 'default', user_email:email, display_name:name, access_role:role, allowed_tabs:Array.isArray(tabs)?tabs:[], updated_at:new Date().toISOString()};
+  const {error} = await sbClient.from('qa_user_access').upsert(payload,{onConflict:'workspace_id,user_email'});
+  if (error) return showToast(`Could not save access: ${error.message}`, 'error');
+  if (oldEmail && normalizeCoachIdentity(oldEmail) !== email) {
+    const {error:delError} = await sbClient.from('qa_user_access').delete().eq('workspace_id',payload.workspace_id).eq('user_email',normalizeCoachIdentity(oldEmail));
+    if (delError) showToast(`Updated new email, but old access entry remains: ${delError.message}`, 'warning');
+  }
+  await refreshManagedAccessUsers();
+  renderApp();
+  showToast(`${name}'s access settings were saved.`);
+}
+function saveManagedUserFromForm() {
+  const name = document.getElementById('access-new-name')?.value || '';
+  const email = document.getElementById('access-new-email')?.value || '';
+  const role = document.getElementById('access-new-role')?.value || 'Associate';
+  const tabs = readCheckedTabs('access-new');
+  saveManagedUserAccess(email,name,role,tabs);
+}
+function saveExistingManagedUser(key) {
+  const user = (appData.accessUsers || []).find((x,i) => String(i) === String(key));
+  if (!user) return;
+  const email = document.getElementById(`access-user-email-${key}`)?.value || user.user_email;
+  const name = document.getElementById(`access-user-name-${key}`)?.value || user.display_name;
+  const role = document.getElementById(`access-user-role-${key}`)?.value || user.access_role;
+  const tabs = ACCESS_TAB_OPTIONS.filter(([id]) => document.getElementById(`access-user-${key}-tab-${id}`)?.checked).map(([id])=>id);
+  saveManagedUserAccess(email,name,role,tabs,user.user_email);
+}
+async function deleteManagedUser(key) {
+  if (!qaIsWorkspaceAdmin || !sbClient) return;
+  const user = (appData.accessUsers || [])[Number(key)];
+  if (!user || !confirm(`Remove access for ${user.user_email}?`)) return;
+  const {error} = await sbClient.from('qa_user_access').delete().eq('workspace_id',sbConfig.workspaceId || 'default').eq('user_email',user.user_email);
+  if (error) return showToast(error.message,'error');
+  await refreshManagedAccessUsers(); renderApp(); showToast('User access removed.');
+}
 function renderSidebar() {
 const nav = document.getElementById('sidebar-nav');
 if (!nav) return;
@@ -1867,11 +1978,16 @@ if (roleLbl) roleLbl.textContent = `${appData.config.currentUserRole} Mode`;
 if (roleAv) roleAv.textContent = appData.config.currentUserRole === 'Admin' ? 'AD' : 'QA';
 if (wkLbl) wkLbl.textContent = appData.config.currentWeek;
 updateSupabaseHeaderIndicator();
-const link = (id, icon, label, badge = 0) => `
+const allowed = getAllowedTabsForCurrentUser();
+const canSee = id => appData.config.currentUserRole === 'Admin' || allowed.includes(id) || (id.startsWith('kpi-') && allowed.includes('kpi'));
+const link = (id, icon, label, badge = 0) => {
+if (!canSee(id)) return '';
+return `
 <button onclick="navigateTo('${id}')" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors text-left ${uiState.activeNav === id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
 <span class="flex items-center gap-2.5 truncate"><i data-lucide="${icon}" class="w-4 h-4 shrink-0"></i><span class="nav-label truncate">${esc(label)}</span></span>
 ${badge > 0 ? `<span class="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white">${badge}</span>` : ''}
 </button>`;
+};
 const grp = (title) => `<p class="nav-group px-3 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">${title}</p>`;
 nav.innerHTML = `
 ${link('overview', 'layout-dashboard', 'Home – QA Overview')}
@@ -1886,7 +2002,7 @@ ${grp('Team Management')}
 ${link('team-distribution', 'briefcase', 'Team Distribution')}
 ${link('profiles', 'user-check', 'Performance Profiles')}
 ${grp('KPIs & Triads')}
-${appData.teamMembers.map((m) => link(`kpi-${m.id}`, 'target', `${m.name} – KPIs & Triads`)).join('')}
+${canSee('kpi') ? appData.teamMembers.map((m) => link(`kpi-${m.id}`, 'target', `${m.name} – KPIs & Triads`)).join('') : ''}
 ${grp('Operations')}
 ${link('reports', 'file-text', 'Reports & Exports')}
 ${link('tasks', 'bell', 'Tasks & Compliance', highCnt)}
@@ -6061,6 +6177,39 @@ ${appData.teamMembers.map((m) => isAdmin && m.role === 'Coach' ? `<div class="p-
 <button type="submit" ${isAdmin ? '' : 'disabled'} class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50">Add</button>
 </form>
 </div>
+<!-- Admin User & Tab Access Management -->
+${isAdmin ? `
+<div class="lg:col-span-2 bg-white rounded-xl border border-indigo-200 p-5 shadow-sm space-y-4">
+  <div><h3 class="font-bold text-slate-900 text-sm">User & Tab Access Management</h3><p class="text-xs text-slate-500 mt-1">Add Associates, Team Leaders, and Coaches. Choose the exact dashboard tabs each account can view.</p></div>
+  ${!sbClient ? `<p class="text-xs text-rose-700 bg-rose-50 p-3 rounded-lg">Connect Supabase to manage authenticated user access.</p>` : ''}
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+    <input id="access-new-name" placeholder="Full name" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"/>
+    <input id="access-new-email" type="email" placeholder="Work email" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"/>
+    <select id="access-new-role" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option>Associate</option><option>Team Leader</option><option>Coach</option></select>
+  </div>
+  <div class="rounded-lg border border-slate-200 p-3 space-y-2">
+    <p class="text-xs font-bold text-slate-700">New user's allowed tabs</p>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+      ${ACCESS_TAB_OPTIONS.map(([id,label])=>`<label class="flex items-center gap-2 text-[11px] text-slate-600"><input id="access-new-tab-${id}" type="checkbox" class="rounded border-slate-300"/>${esc(label)}</label>`).join('')}
+    </div>
+  </div>
+  <button type="button" onclick="saveManagedUserFromForm()" ${sbClient?'':'disabled'} class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold disabled:opacity-50">Add User & Save Permissions</button>
+  <div class="border-t border-slate-100 pt-3 space-y-3">
+    <p class="text-xs font-bold text-slate-700">Existing access profiles (${(appData.accessUsers||[]).length})</p>
+    ${(appData.accessUsers||[]).map((u,i)=>`
+      <div class="rounded-lg border border-slate-200 p-3 space-y-3">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+          <input id="access-user-name-${i}" value="${esc(u.display_name||'')}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" aria-label="Display name"/>
+          <input id="access-user-email-${i}" type="email" value="${esc(u.user_email||'')}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" aria-label="Work email"/>
+          <select id="access-user-role-${i}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs">${['Associate','Team Leader','Coach'].map(r=>`<option ${u.access_role===r?'selected':''}>${r}</option>`).join('')}</select>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+          ${ACCESS_TAB_OPTIONS.map(([id,label])=>`<label class="flex items-center gap-2 text-[11px] text-slate-600"><input id="access-user-${i}-tab-${id}" type="checkbox" ${Array.isArray(u.allowed_tabs)&&u.allowed_tabs.includes(id)?'checked':''} class="rounded border-slate-300"/>${esc(label)}</label>`).join('')}
+        </div>
+        <div class="flex justify-end gap-2"><button type="button" onclick="deleteManagedUser(${i})" class="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 text-xs">Remove</button><button type="button" onclick="saveExistingManagedUser(${i})" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save User & Permissions</button></div>
+      </div>`).join('') || `<p class="text-xs text-slate-500">No custom access profiles have been added yet.</p>`}
+  </div>
+</div>` : ''}
 <!-- Workspace Backup & Reset -->
 <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
 <h3 class="font-bold text-slate-900 text-sm">Workspace Backup &amp; Administration</h3>
@@ -6116,8 +6265,16 @@ showToast(`${name} added with 12-KPI Weighted Scorecard!`);
 // =========================================================================
 function renderApp() {
 try {
+const allowed = getAllowedTabsForCurrentUser();
+const permitted = appData.config.currentUserRole === 'Admin' || allowed.includes(uiState.activeNav) || (uiState.activeNav.startsWith('kpi-') && allowed.includes('kpi'));
+if (!permitted) uiState.activeNav = appData.config.currentUserRole === 'Admin' ? 'overview' : (allowed[0] || '');
 destroyAllCharts();
 renderSidebar();
+if (appData.config.currentUserRole !== 'Admin' && !allowed.length) {
+  document.getElementById('page-title').textContent = 'Access Not Configured';
+  document.getElementById('main-content').innerHTML = '<section class="bg-white border border-amber-200 rounded-xl p-6"><h3 class="font-bold text-slate-900">No dashboard tabs assigned</h3><p class="text-sm text-slate-600 mt-2">Your account is authenticated, but an administrator has not assigned any dashboard tabs yet. Contact your QA administrator.</p></section>';
+  return;
+}
 document.getElementById('page-title').textContent = getPageTitle();
 if (uiState.activeNav.startsWith('kpi-')) {
 renderIndividualKpis(uiState.activeNav.replace('kpi-', ''));
@@ -6383,8 +6540,22 @@ async function resolveSupabaseWorkspaceRole() {
     return appData.config.currentUserRole;
   }
 
-  // A matching coach profile grants the Coach experience and locks the session
-  // to the coach whose email is authenticated.
+  const { data: accessData, error: accessError } = await sbClient
+    .from('qa_user_access')
+    .select('user_email, display_name, access_role, allowed_tabs')
+    .eq('workspace_id', workspaceId)
+    .ilike('user_email', email)
+    .maybeSingle();
+  if (accessError) console.warn('User access lookup:', accessError);
+  if (accessData?.user_email) {
+    appData.accessUsers = (appData.accessUsers || []).filter(x => normalizeCoachIdentity(x.user_email) !== email);
+    appData.accessUsers.push(accessData);
+    appData.config.currentUserRole = accessData.access_role;
+    return appData.config.currentUserRole;
+  }
+
+  // A matching coach profile grants the legacy Coach experience.
+  // The signed-in identity remains locked to its own email.
   const { data: coachData, error: coachError } = await sbClient
     .from('qa_coach_profiles')
     .select('id, coach_email')
@@ -6405,7 +6576,7 @@ function renderAuthScreen(message='') {
 async function signInWithGoogle(){if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');try{const {error}=await sbClient.auth.signInWithOAuth({provider:'google',options:{redirectTo:window.location.href.split('#')[0]}});if(error)renderAuthScreen(error.message);}catch(e){renderAuthScreen(e.message);}}
 async function submitEmailAuth(e){e.preventDefault();if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');const f=e.currentTarget,email=f.elements.email.value.trim(),password=f.elements.password.value;if(qaAuthMode==='signup'&&password!==f.elements.confirmPassword.value)return renderAuthScreen('The passwords do not match.');try{const result=qaAuthMode==='signup'?await sbClient.auth.signUp({email,password,options:{emailRedirectTo:window.location.href.split('#')[0]}}):await sbClient.auth.signInWithPassword({email,password});if(result.error)return renderAuthScreen(result.error.message);if(qaAuthMode==='signup'&&!result.data.session)return renderAuthScreen('Account created. Check your email to confirm your account, then sign in.');qaAuthUser=result.data.user;await startAuthenticatedWorkspace();}catch(err){renderAuthScreen(err.message);}}
 async function signOutQaUser(){if(sbClient)await sbClient.auth.signOut();qaAuthUser=null;renderAuthScreen();}
-async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);migrateConfiguredCoachAccounts();if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);await loadCoachPlanningFromSupabase();}}saveState({syncMeta:false});renderApp();}
+async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);await loadCoachPlanningFromSupabase();}if(qaIsWorkspaceAdmin){await refreshManagedAccessUsers();}}saveState({syncMeta:false});renderApp();}
 async function bootApp() {
 initSupabaseClient();
 if(!sbClient){renderAuthScreen('Cloud authentication requires a configured Supabase connection.');return;}

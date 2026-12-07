@@ -151,8 +151,25 @@ const norm = String(val || '')
 if (!norm) return false;
 return EXCLUDED_PEOPLE.some((ex) => norm.includes(ex));
 }
+// Exclude calibration and certification tickets from all QA audit reporting,
+// coach audit targets, SBS totals, imports, and Supabase hydration.
+function isCalibrationOrCertificationTicket(e) {
+const ticketFields = [
+  e?.topic, e?.monitoringType, e?.ticketType, e?.ticket_type,
+  e?.category, e?.recordType, e?.record_type, e?.interactionType,
+  e?.interaction_type, e?.subject, e?.tags, e?.queue, e?.formName,
+  e?.form_name, e?.requestType, e?.request_type
+];
+const text = ticketFields
+  .flatMap((value) => Array.isArray(value) ? value : [value])
+  .filter((value) => value !== undefined && value !== null)
+  .map((value) => String(value))
+  .join(' ');
+return /\b(?:calibration|certification)\b/i.test(text);
+}
 function isExcludedEvaluation(e) {
-return isExcludedPerson(e?.agentName) || isExcludedPerson(e?.takerName) || isExcludedPerson(e?.agentEmail);
+return isExcludedPerson(e?.agentName) || isExcludedPerson(e?.takerName) ||
+  isExcludedPerson(e?.agentEmail) || isCalibrationOrCertificationTicket(e);
 }
 function isExcludedAta(a) {
 return isExcludedPerson(a?.auditorName) || isExcludedPerson(a?.auditedEmployee);
@@ -3014,6 +3031,7 @@ commIdx: findCol(attr.comment)
 }));
 const readCell = (row, idx) => (idx >= 0 && row[idx] !== undefined && row[idx] !== '') ? cleanMojibake(row[idx]) : '';
 const importedRaw = [];
+let excludedCalibrationCertification = 0;
 for (let r = 1; r <= maxRowsToRead; r++) {
 const row = matrix[r];
 if (row && row.length) {
@@ -3067,6 +3085,7 @@ const fp = getEvaluationFingerprint(rec);
 rec.id = (mode === 'dedupe' && convId)
 ? `ev-${sheet}-${convId.replace(/[^a-zA-Z0-9_-]/g, '')}`
 : `ev-fp-${hashFingerprint(fp)}`;
+if (isCalibrationOrCertificationTicket(rec)) excludedCalibrationCertification++;
 if (!isExcludedEvaluation(rec)) importedRaw.push(rec);
 }
 }
@@ -3137,7 +3156,8 @@ showToast(`Saved ${imported.length.toLocaleString()} locally, but Supabase sync 
 closeModal();
 renderQaDashboard();
 const dupeNote = exactDupesRemoved > 0 ? ` (${exactDupesRemoved.toLocaleString()} exact duplicate${exactDupesRemoved === 1 ? '' : 's'} removed)` : '';
-showToast(`Imported ${imported.length.toLocaleString()} unique ${schema.label} audits${dupeNote}${cappedNotice}${sbsKpisUpdated ? ` • refreshed SBS KPI for ${sbsKpisUpdated} specialist/month group(s)` : ''}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
+const excludedNote = excludedCalibrationCertification > 0 ? ` • excluded ${excludedCalibrationCertification.toLocaleString()} calibration/certification ticket(s)` : '';
+showToast(`Imported ${imported.length.toLocaleString()} unique ${schema.label} audits${dupeNote}${excludedNote}${cappedNotice}${sbsKpisUpdated ? ` • refreshed SBS KPI for ${sbsKpisUpdated} specialist/month group(s)` : ''}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
 };
 if (fileInput && fileInput.files && fileInput.files[0]) {
 const file = fileInput.files[0];

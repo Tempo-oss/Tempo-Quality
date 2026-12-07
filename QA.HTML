@@ -6000,16 +6000,41 @@ async function saveCoachSelfServicePlan(e, coachId, agentName, weekStart) {
   renderTeamDistribution();
 }
 
+function getAuditComplianceWeekOptions(agentNames = []) {
+  const allowed = agentNames?.length ? new Set(agentNames.map(normalizeCoachIdentity)) : null;
+  const weeks = new Set([getMondayDateString()]);
+  (appData.rawEvaluations || []).forEach(row => {
+    if (isExcludedEvaluation(row)) return;
+    if (allowed && !allowed.has(normalizeCoachIdentity(row.agentName))) return;
+    const dateKey = String(row.date || '').slice(0,10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+    const dt = new Date(`${dateKey}T12:00:00`);
+    if (!Number.isNaN(dt.getTime())) weeks.add(getMondayDateString(dt));
+  });
+  (appData.teamWeeklyPlans || []).forEach(p => {
+    if ((!allowed || allowed.has(normalizeCoachIdentity(p.agentName))) && p.weekStart) weeks.add(String(p.weekStart).slice(0,10));
+  });
+  return Array.from(weeks).filter(Boolean).sort((a,b)=>b.localeCompare(a));
+}
+function renderWeeklyAuditCompliancePanel(options = {}) {
+  const { coachId = null, agentNames = [], admin = false } = options;
+  const f = getTabFilter('team-distribution');
+  const filterKey = admin ? 'adminAuditComplianceWeek' : 'coachAuditComplianceWeek';
+  const weekOptions = getAuditComplianceWeekOptions(agentNames);
+  const selectedWeek = f[filterKey] || getMondayDateString();
+  const validWeek = weekOptions.includes(selectedWeek) ? selectedWeek : getMondayDateString();
+  const names = Array.from(new Map((agentNames || []).map(n=>[normalizeCoachIdentity(n),String(n)])).values());
+  const rows = names.map(agentName => ({agentName, weekStart:validWeek,
+    plan:(appData.teamWeeklyPlans||[]).find(p=>p.weekStart===validWeek && normalizeCoachIdentity(p.agentName)===normalizeCoachIdentity(agentName) && (!coachId || p.coachId===coachId)) || null
+  })).sort((a,b)=>a.agentName.localeCompare(b.agentName));
+  const completed = rows.filter(row=>{const m=getAssociateWeeklyAuditMetrics(row.agentName,validWeek);return m.total>=m.target && m.sbs>=m.sbsTarget;}).length;
+  const total = rows.length;
+  const weekEnd = getWeekEndDate(validWeek);
+  const weekSelect = `<label class="text-xs font-semibold text-slate-600">View week <select onchange="setTabFilter('team-distribution','${filterKey}',this.value);renderTeamDistribution()" class="ml-1 rounded-lg border border-slate-300 px-2 py-1.5">${weekOptions.map(w=>`<option value="${esc(w)}" ${w===validWeek?'selected':''}>Week of ${esc(w)}</option>`).join('')}</select></label><label class="text-xs font-semibold text-slate-600">Or choose date <input type="date" value="${esc(validWeek)}" onchange="setTabFilter('team-distribution','${filterKey}',getMondayDateString(this.value));renderTeamDistribution()" class="ml-1 rounded-lg border border-slate-300 px-2 py-1.5"/></label>`;
+  return `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Weekly Audit Compliance</h3><p class="text-xs text-slate-500">Completed audits are counted automatically from QA Dashboard uploads. SBS audits are included in the total audit target.</p></div><div class="flex flex-wrap items-center gap-2">${weekSelect}</div></div><div class="flex flex-wrap gap-3 text-xs"><span class="rounded-full bg-indigo-50 text-indigo-700 px-3 py-1 font-semibold">${esc(validWeek)} – ${esc(weekEnd)}</span><span class="rounded-full bg-emerald-50 text-emerald-700 px-3 py-1 font-semibold">${completed} / ${total} associates met target</span><span class="text-slate-500 py-1">${total ? Math.round(completed/total*100) : 0}% team compliance</span></div>${rows.length ? rows.map(row=>{const m=getAssociateWeeklyAuditMetrics(row.agentName,validWeek);const done=m.total>=m.target && m.sbs>=m.sbsTarget;return `<div class="rounded-xl border ${done?'border-emerald-200':'border-slate-200'} bg-slate-50 p-3 space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><div><strong class="text-sm text-slate-900">${esc(row.agentName)}</strong><p class="text-[11px] text-slate-500">${esc(m.start)} – ${esc(m.end)} · ${m.technical?'Technical team':'Standard team'}</p></div><span class="text-xs font-bold ${done?'text-emerald-700':'text-indigo-700'}">${m.pct}% of audit target</span></div><div class="h-2 rounded-full bg-slate-200 overflow-hidden"><div class="h-full ${done?'bg-emerald-500':'bg-indigo-500'}" style="width:${m.pct}%"></div></div><div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">Total audits</p><strong class="text-sm">${m.total} / ${m.target}</strong><p class="text-[10px] text-slate-500">${m.totalRemaining} remaining</p></div><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">SBS audits</p><strong class="text-sm">${m.sbs} / ${m.sbsTarget}</strong><p class="text-[10px] text-slate-500">${m.sbsRemaining} remaining</p></div><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">Non-SBS audits</p><strong class="text-sm">${m.nonSbs}</strong><p class="text-[10px] text-slate-500">${m.technical?'4 total audits required':'5 non-SBS + 2 SBS expected'}</p></div><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">Compliance</p><strong class="text-sm ${done?'text-emerald-700':'text-amber-700'}">${done?'Target met':'In progress'}</strong><p class="text-[10px] text-slate-500">Auto-counted from QA Dashboard</p></div></div>${row.plan?.notes?`<p class="text-[11px] text-slate-600">Plan notes: ${esc(row.plan.notes)}</p>`:''}</div>`}).join(''):'<p class="text-xs text-slate-400 rounded-lg border border-dashed p-4 text-center">No associates are available for this view.</p>'}</section>`;
+}
 function renderCoachWeeklyTrackerCards(coachId, agentNames) {
-  const names = Array.from(new Map((agentNames || []).map(name => [normalizeCoachIdentity(name), String(name)])).values());
-  const existing = (appData.teamWeeklyPlans || []).filter(p => p.coachId === coachId && (!names.length || names.some(n => normalizeCoachIdentity(n) === normalizeCoachIdentity(p.agentName))));
-  const weeks = new Map();
-  const currentStart = getMondayDateString();
-  names.forEach(name => weeks.set(`${normalizeCoachIdentity(name)}|${currentStart}`, { agentName:name, weekStart:currentStart }));
-  existing.forEach(p => weeks.set(`${normalizeCoachIdentity(p.agentName)}|${p.weekStart}`, { agentName:p.agentName, weekStart:p.weekStart, plan:p }));
-  const rows = Array.from(weeks.values()).sort((a,b) => String(b.weekStart).localeCompare(String(a.weekStart)) || a.agentName.localeCompare(b.agentName));
-  if (!rows.length) return `<div class="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No associates are assigned to this coach yet. Audit completion will appear automatically after QA Dashboard data is uploaded.</div>`;
-  return `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div><h3 class="font-bold text-slate-900 text-sm">Weekly Audit Compliance</h3><p class="text-xs text-slate-500">Completed audits are counted automatically from QA Dashboard uploads. SBS audits are included in the total audit target.</p></div>${rows.map(row=>{const m=getAssociateWeeklyAuditMetrics(row.agentName,row.weekStart);const done=m.total>=m.target && m.sbs>=m.sbsTarget;return `<div class="rounded-xl border ${done?'border-emerald-200':'border-slate-200'} bg-slate-50 p-3 space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><div><strong class="text-sm text-slate-900">${esc(row.agentName)}</strong><p class="text-[11px] text-slate-500">${esc(m.start)} – ${esc(m.end)} · ${m.technical?'Technical team':'Standard team'}</p></div><span class="text-xs font-bold ${done?'text-emerald-700':'text-indigo-700'}">${m.pct}% of audit target</span></div><div class="h-2 rounded-full bg-slate-200 overflow-hidden"><div class="h-full ${done?'bg-emerald-500':'bg-indigo-500'}" style="width:${m.pct}%"></div></div><div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">Total audits</p><strong class="text-sm">${m.total} / ${m.target}</strong><p class="text-[10px] text-slate-500">${m.totalRemaining} remaining</p></div><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">SBS audits</p><strong class="text-sm">${m.sbs} / ${m.sbsTarget}</strong><p class="text-[10px] text-slate-500">${m.sbsRemaining} remaining</p></div><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">Non-SBS audits</p><strong class="text-sm">${m.nonSbs}</strong><p class="text-[10px] text-slate-500">${m.technical?'4 total audits required':'5 non-SBS + 2 SBS expected'}</p></div><div class="rounded-lg bg-white border border-slate-200 p-2"><p class="text-[10px] text-slate-500">Compliance</p><strong class="text-sm ${done?'text-emerald-700':'text-amber-700'}">${done?'Target met':'In progress'}</strong><p class="text-[10px] text-slate-500">Auto-counted from QA Dashboard</p></div></div>${row.plan?.notes?`<p class="text-[11px] text-slate-600">Notes: ${esc(row.plan.notes)}</p>`:''}</div>`}).join('')}</section>`;
+  return renderWeeklyAuditCompliancePanel({coachId, agentNames, admin:false});
 }
 
 function normalizeCoachIdentity(value) {
@@ -6238,6 +6263,7 @@ ${p.date ? `<p class="text-[11px] text-slate-400">Assigned: ${esc(p.date)}</p>` 
 </div>`;
 }).join('')}
 </div>
+${renderWeeklyAuditCompliancePanel({agentNames:trackerAgentNames,admin:true})}
 <section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
  <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Coach Weekly Plan & Progress Tracker</h3><p class="text-xs text-slate-500">Each coach selects an agent and sets that agent's weekly targets for Remote Audits, SBS Audits and Coaching Sessions, then updates completed counts throughout the week. Progress recalculates as soon as completed values change.</p></div><span class="text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-50 text-amber-700 px-3 py-1">Manual · Editable all week · Separate from QA data</span></div>
  <div class="flex flex-wrap items-end gap-2">
@@ -6897,7 +6923,26 @@ function renderAuthScreen(message='') {
 async function signInWithGoogle(){if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');try{const {error}=await sbClient.auth.signInWithOAuth({provider:'google',options:{redirectTo:window.location.href.split('#')[0]}});if(error)renderAuthScreen(error.message);}catch(e){renderAuthScreen(e.message);}}
 async function submitEmailAuth(e){e.preventDefault();if(!sbClient)return renderAuthScreen('Supabase is not configured. Connect the project before signing in.');const f=e.currentTarget,email=f.elements.email.value.trim(),password=f.elements.password.value;if(qaAuthMode==='signup'&&password!==f.elements.confirmPassword.value)return renderAuthScreen('The passwords do not match.');try{const result=qaAuthMode==='signup'?await sbClient.auth.signUp({email,password,options:{emailRedirectTo:window.location.href.split('#')[0]}}):await sbClient.auth.signInWithPassword({email,password});if(result.error)return renderAuthScreen(result.error.message);if(qaAuthMode==='signup'&&!result.data.session)return renderAuthScreen('Account created. Check your email to confirm your account, then sign in.');qaAuthUser=result.data.user;await startAuthenticatedWorkspace();}catch(err){renderAuthScreen(err.message);}}
 async function signOutQaUser(){if(sbClient)await sbClient.auth.signOut();qaAuthUser=null;renderAuthScreen();}
-async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);await loadCoachPlanningFromSupabase();}if(qaIsWorkspaceAdmin){await refreshManagedAccessUsers();}}saveState({syncMeta:false});renderApp();}
+async function loadEvaluationsForComplianceFromSupabase() {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws=sbConfig.workspaceId, fetched=[];
+    let from=0;
+    while(true){
+      const {data,error}=await sbClient.from('qa_evaluations').select('payload').eq('workspace_id',ws).order('audit_date',{ascending:false}).range(from,from+SUPABASE_FETCH_PAGE-1);
+      if(error) throw error;
+      if(!data?.length) break;
+      data.forEach(row=>{if(row?.payload && !isExcludedEvaluation(row.payload)) fetched.push(row.payload);});
+      if(data.length<SUPABASE_FETCH_PAGE) break;
+      from+=SUPABASE_FETCH_PAGE;
+      await yieldToMain();
+    }
+    appData.rawEvaluations=deduplicateEvaluations(fetched).unique;
+    saveState({syncMeta:false});
+    return true;
+  }catch(err){console.warn('Could not load QA evaluations for weekly compliance:',err);return false;}
+}
+async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);else await loadEvaluationsForComplianceFromSupabase();await loadCoachPlanningFromSupabase();}if(qaIsWorkspaceAdmin){await refreshManagedAccessUsers();}}saveState({syncMeta:false});renderApp();}
 async function bootApp() {
 initSupabaseClient();
 if(!sbClient){renderAuthScreen('Cloud authentication requires a configured Supabase connection.');return;}

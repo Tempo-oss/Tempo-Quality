@@ -924,6 +924,25 @@ do $$ begin
   alter publication supabase_realtime add table public.qa_coach_daily_tracker;
 exception when duplicate_object then null; when undefined_object then null; end $$;`;
 }
+// Recovery-safe merge helpers: cloud payloads must never erase non-empty local profiles/assignments.
+function mergePreservingRows(localRows, incomingRows, keyFn) {
+  const map = new Map();
+  (Array.isArray(localRows) ? localRows : []).forEach(row => { if (row) map.set(keyFn(row), row); });
+  (Array.isArray(incomingRows) ? incomingRows : []).forEach(row => { if (!row) return; const key=keyFn(row); const old=map.get(key); map.set(key, old ? { ...old, ...row } : row); });
+  return [...map.values()];
+}
+function mergeRecoveryCollections(localState, cloudState) {
+  const merged = { ...(cloudState || {}) };
+  const keys = ['agentProfiles','teamMembers','teamRoster','teamDistribution','agentGroups','coachAssignments','teamWeeklyPlans','teamDailyTracker'];
+  for (const key of keys) {
+    const localRows=Array.isArray(localState?.[key])?localState[key]:[];
+    const cloudRows=Array.isArray(merged[key])?merged[key]:[];
+    const keyFn = key==='agentProfiles' ? (r=>String(r.id||r.agentId||r.agentName||r.name||JSON.stringify(r))) :
+      (r=>String(r.id||`${r.coachId||r.coach_id||''}|${r.agentId||r.agent_id||''}|${r.agentName||r.agent_name||r.name||''}|${r.weekStart||''}|${r.date||''}`));
+    merged[key]=mergePreservingRows(localRows,cloudRows,keyFn);
+  }
+  return merged;
+}
 // Save state locally (IndexedDB + slim localStorage fallback) + optional cloud metadata push
 function saveState(options = { syncMeta: true }) {
 idbSaveState(appData);
@@ -1049,9 +1068,12 @@ async function loadCoachPlanningFromSupabase() {
     if (a.error) throw a.error;
     if (p.error) throw p.error;
     if (d.error) throw d.error;
-    appData.coachAssignments = (a.data || []).map(x => ({
+    const cloudAssignments = (a.data || []).map(x => ({
       id:x.id, coachId:x.coach_id, agentId:x.agent_id || '', agentName:x.agent_name
     }));
+    // Retain local/legacy assignments if the cloud table is empty or only partially migrated.
+    appData.coachAssignments = mergePreservingRows(appData.coachAssignments || [], cloudAssignments,
+      r => String(r.id || `${r.coachId || ''}|${r.agentId || ''}|${r.agentName || ''}`));
     appData.teamWeeklyPlans = (p.data || []).map(x => ({
       id:x.id, coachId:x.coach_id,
       coachName:(appData.teamMembers || []).find(m=>m.id===x.coach_id)?.name || x.coach_id,
@@ -1308,13 +1330,23 @@ const hasCloudData = Boolean(stateRow?.payload || fetchedEvals.length || fetched
 if (hasCloudData) {
 const evCheck = deduplicateEvaluations(fetchedEvals);
 const ataCheck = deduplicateAtaAudits(fetchedAta);
+const cloudPayload = stateRow?.payload || {};
+const recoveryMergedPayload = mergeRecoveryCollections(appData, cloudPayload);
 const merged = normalizeLoadedState({
-...(stateRow?.payload || appData),
-rawEvaluations: evCheck.unique,
-ataAudits: ataCheck.unique
+...recoveryMergedPayload,
+rawEvaluations: evCheck.unique.length ? evCheck.unique : (appData.rawEvaluations || []),
+ataAudits: ataCheck.unique.length ? ataCheck.unique : (appData.ataAudits || [])
 });
+const localHadProfiles = (appData.agentProfiles || []).length > 0 || (appData.coachAssignments || []).length > 0;
+const cloudProfileCount = Array.isArray(cloudPayload.agentProfiles) ? cloudPayload.agentProfiles.length : 0;
 appData = merged;
 saveState({ syncMeta: false });
+// Admin recovery: if local browser storage had records missing from cloud metadata, restore the merged copy.
+if (qaIsWorkspaceAdmin && localHadProfiles && sbClient && sbConfig.autoSync &&
+    ((merged.agentProfiles || []).length > cloudProfileCount || (merged.coachAssignments || []).length > 0)) {
+  await pushWorkspaceMetadataToSupabase(true);
+  await syncCoachPlanningToSupabase(true);
+}
 if (evCheck.removedIds.length) deleteDuplicateIdsFromSupabase('qa_evaluations', evCheck.removedIds);
 if (ataCheck.removedIds.length) deleteDuplicateIdsFromSupabase('qa_ata_audits', ataCheck.removedIds);
 renderApp();

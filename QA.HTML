@@ -6018,12 +6018,56 @@ function renderCoachDistributionView(context) {
 // Associate schedule upload and day-by-day availability view.
 window._associateScheduleUploadSummary = window._associateScheduleUploadSummary || null;
 function scheduleDateFromHeader(value, year = new Date().getFullYear()) {
-  const raw=String(value||'').trim();
-  if(!raw) return '';
-  let m=raw.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})(?:[-\s/](\d{2,4}))?$/);
-  if(m){const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];const mo=months.indexOf(m[2].slice(0,3).toLowerCase());if(mo<0)return '';let y=m[3]?Number(m[3]):year;if(y<100)y+=2000;return `${y}-${String(mo+1).padStart(2,'0')}-${String(Number(m[1])).padStart(2,'0')}`;}
-  m=raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);if(m)return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
-  const d=new Date(raw);return Number.isNaN(d.getTime())?'':`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  if (value === null || value === undefined || value === '') return '';
+  // Excel date headers may arrive as serial numbers when cellDates:false.
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 20000 && value <= 90000) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.round(value) * 86400000);
+    return Number.isNaN(d.getTime()) ? '' : `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return `${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`;
+  }
+  const raw = String(value).trim();
+  if (!raw) return '';
+  let m = raw.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})(?:[-\s/](\d{2,4}))?$/);
+  if (m) {
+    const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+    const mo=months.indexOf(m[2].slice(0,3).toLowerCase());
+    const day=Number(m[1]); let y=m[3]?Number(m[3]):year; if(y<100)y+=2000;
+    if(mo<0 || day<1 || day>31) return '';
+    const d=new Date(Date.UTC(y,mo,day));
+    if(d.getUTCFullYear()!==y || d.getUTCMonth()!==mo || d.getUTCDate()!==day) return '';
+    return `${y}-${String(mo+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+  }
+  m=raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/);
+  if(m){const y=Number(m[1]),mo=Number(m[2]),day=Number(m[3]),d=new Date(Date.UTC(y,mo-1,day));if(d.getUTCFullYear()===y&&d.getUTCMonth()===mo-1&&d.getUTCDate()===day)return `${m[1]}-${String(mo).padStart(2,'0')}-${String(day).padStart(2,'0')}`;return '';}
+  // Also accept day/month/year and month/day/year forms, with an unambiguous rule.
+  m=raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  if(m){let a=Number(m[1]),b=Number(m[2]),y=Number(m[3]);if(y<100)y+=2000;let day,mo;if(a>12){day=a;mo=b;}else if(b>12){mo=a;day=b;}else{day=a;mo=b;}const d=new Date(Date.UTC(y,mo-1,day));if(mo<1||mo>12||day<1||d.getUTCFullYear()!==y||d.getUTCMonth()!==mo-1||d.getUTCDate()!==day)return '';return `${y}-${String(mo).padStart(2,'0')}-${String(day).padStart(2,'0')}`;}
+  const parsed=new Date(raw);
+  return Number.isNaN(parsed.getTime())?'':`${parsed.getFullYear()}-${String(parsed.getMonth()+1).padStart(2,'0')}-${String(parsed.getDate()).padStart(2,'0')}`;
+}
+function normalizeScheduleShift(value) {
+  if (value === null || value === undefined || value === '') return 'OFF';
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // Excel stores time-of-day as a fraction of 24 hours.
+    if (value >= 0 && value < 1) {
+      const mins=Math.round(value*1440)%1440;
+      return `${String(Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;
+    }
+    return String(value).trim();
+  }
+  const raw=String(value).trim();
+  if (!raw) return 'OFF';
+  if (/^off$/i.test(raw)) return 'OFF';
+  // Numeric strings from CSV exports can also represent Excel time fractions.
+  if (/^0?\.\d+$/.test(raw)) {
+    const n=Number(raw); if(n>=0&&n<1){const mins=Math.round(n*1440)%1440;return `${String(Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;}
+  }
+  const clock=raw.match(/^(\d{1,2})(?::(\d{1,2}))?\s*(AM|PM)?$/i);
+  if(clock){let h=Number(clock[1]),m=Number(clock[2]||0),ampm=(clock[3]||'').toUpperCase();if(m>59)return raw;if(ampm){if(h<1||h>12)return raw;h=(h%12)+(ampm==='PM'?12:0);}if(h<=23)return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;}
+  // Preserve roster codes such as AN and SK exactly.
+  return raw;
 }
 function parseAssociateScheduleRows(rawRows) {
   const rows=(rawRows||[]).filter(r=>Array.isArray(r)&&r.some(c=>String(c??'').trim()!==''));
@@ -6040,7 +6084,7 @@ function parseAssociateScheduleRows(rawRows) {
   const records=[];
   for(let r=1;r<rows.length;r++){
     const row=rows[r],name=String(row[ix.name]??'').trim();if(!name)continue;
-    const shifts={};dateCols.forEach(c=>{shifts[c.date]=String(row[c.index]??'').trim()||'OFF';});
+    const shifts={};dateCols.forEach(c=>{shifts[c.date]=normalizeScheduleShift(row[c.index]);});
     records.push({id:String(ix.id>=0?row[ix.id]??'':'').trim(),agentName:name,supervisor:String(ix.supervisor>=0?row[ix.supervisor]??'':'').trim(),lob:String(ix.lob>=0?row[ix.lob]??'':'').trim(),channel:String(ix.channel>=0?row[ix.channel]??'':'').trim(),status:String(ix.status>=0?row[ix.status]??'':'').trim(),route:String(ix.route>=0?row[ix.route]??'':'').trim(),shifts});
   }
   if(!records.length)throw new Error('No associates were found in the uploaded schedule.');
@@ -6048,7 +6092,7 @@ function parseAssociateScheduleRows(rawRows) {
 }
 function handleAssociateScheduleFile(input){
  const file=input?.files?.[0];if(!file)return;const excel=/\.(xlsx|xls)$/i.test(file.name);const reader=new FileReader();
- reader.onload=ev=>{try{let rows;if(excel){if(!window.XLSX)throw new Error('Excel reader is unavailable.');const wb=XLSX.read(ev.target.result,{type:'array',cellDates:false});rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:''});}else rows=parseDelimitedText(ev.target.result);
+ reader.onload=ev=>{try{let rows;if(excel){if(!window.XLSX)throw new Error('Excel reader is unavailable.');const wb=XLSX.read(ev.target.result,{type:'array',cellDates:true});rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:'',raw:true});}else rows=parseDelimitedText(ev.target.result);
  const parsed=parseAssociateScheduleRows(rows);appData.associateSchedule=parsed.records;appData.associateScheduleDates=parsed.dates;window._associateScheduleUploadSummary={count:parsed.count,dates:parsed.dates};
  const existing=new Map((appData.teamRoster||[]).map(r=>[normalizeCoachIdentity(r.agentName),r]));parsed.records.forEach(r=>{const old=existing.get(normalizeCoachIdentity(r.agentName))||{};existing.set(normalizeCoachIdentity(r.agentName),{...old,id:old.id||('roster-'+hashFingerprint(normalizeCoachIdentity(r.agentName))),agentName:r.agentName,supervisor:r.supervisor||old.supervisor||'',lob:r.lob||old.lob||'',channel:r.channel||old.channel||''});});appData.teamRoster=Array.from(existing.values());
  const f=getTabFilter('team-distribution');f.scheduleDate=parsed.dates[0];saveState();renderTeamDistribution();showToast(`Schedule uploaded: ${parsed.count} associates across ${parsed.dates.length} dates. Full schedule details are hidden until a day is selected.`,'success');
@@ -6060,7 +6104,7 @@ function renderAssociateSchedulePanel(allowedNames=null){
  const visible=records.filter(r=>!allowedNames||allowedNames.has(normalizeCoachIdentity(r.agentName)));
  const dayRows=visible.filter(r=>{const v=String(r.shifts?.[selected]||'').trim();return v&&!/^off$/i.test(v);}).sort((a,b)=>String(a.agentName).localeCompare(String(b.agentName)));
  const offRows=visible.filter(r=>/^off$/i.test(String(r.shifts?.[selected]||'').trim())).sort((a,b)=>String(a.agentName).localeCompare(String(b.agentName)));
- const dateLabel=d=>{const x=new Date(d+'T00:00:00');return x.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'});};
+ const dateLabel=d=>{const m=String(d||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);if(!m)return 'Invalid date';const x=new Date(Number(m[1]),Number(m[2])-1,Number(m[3]));return Number.isNaN(x.getTime())?'Invalid date':x.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:'numeric'});};
  if(!records.length)return `<section class="bg-white rounded-xl border border-dashed border-slate-300 p-4 space-y-2"><h3 class="font-bold text-slate-900 text-sm">Associate Schedule & Planning Availability</h3><p class="text-xs text-slate-500">${allowedNames?'No associate schedule has been uploaded by an administrator yet.':'Upload the associate schedule (Excel, CSV or TSV). The full schedule will not be displayed; coaches will select a date to view availability.'}</p>${allowedNames?'':'<input type="file" accept=".csv,.tsv,.txt,.xlsx,.xls" onchange="handleAssociateScheduleFile(this)" class="w-full text-xs border border-slate-300 rounded-lg p-2 bg-slate-50"/>'}</section>`;
  return `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Associate Schedule & Planning Availability</h3><p class="text-xs text-slate-500">${visible.length} associates · ${dates.length} schedule dates · Full schedule hidden</p></div>${allowedNames?'':'<label class="text-xs font-semibold text-indigo-700 cursor-pointer">Update schedule<input type="file" accept=".csv,.tsv,.txt,.xlsx,.xls" onchange="handleAssociateScheduleFile(this)" class="hidden"/></label>'}</div><div class="flex flex-wrap gap-2">${dates.map(d=>`<button type="button" onclick="setTabFilter('team-distribution','scheduleDate','${d}');renderTeamDistribution()" class="rounded-lg border px-3 py-2 text-xs font-semibold ${d===selected?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(dateLabel(d))}</button>`).join('')}</div>${selected?`<div class="flex flex-wrap items-center justify-between gap-2"><strong class="text-xs text-slate-800">${esc(dateLabel(selected))}</strong><span class="text-[11px] text-emerald-700">${dayRows.length} on shift · ${offRows.length} off</span></div><div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Associate</th><th class="p-2 text-left">Shift</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Channel</th><th class="p-2 text-left">Route</th></tr></thead><tbody>${dayRows.map(r=>`<tr class="border-t border-slate-100"><td class="p-2 font-semibold">${esc(r.agentName)}</td><td class="p-2"><span class="rounded-md bg-indigo-50 text-indigo-700 px-2 py-1 font-bold">${esc(r.shifts[selected])}</span></td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2">${esc(r.route)}</td></tr>`).join('')}${!dayRows.length?'<tr><td colspan="6" class="p-4 text-center text-slate-400">No associates are scheduled to work on this date.</td></tr>':''}</tbody></table></div><details class="rounded-lg border border-slate-200 p-3"><summary class="cursor-pointer text-xs font-semibold text-slate-700">View days off (${offRows.length})</summary><div class="mt-2 flex flex-wrap gap-2">${offRows.map(r=>`<span class="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] text-slate-600">${esc(r.agentName)} · OFF</span>`).join('')||'<span class="text-xs text-slate-400">No days off recorded.</span>'}</div></details>`:''}</section>`;
 }

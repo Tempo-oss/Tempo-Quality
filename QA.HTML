@@ -5970,6 +5970,35 @@ function getAssociateWeeklyAuditMetrics(agentName, weekStart) {
     totalRemaining: Math.max(0,target-audits.length), sbsRemaining: Math.max(0,sbsTarget-sbs),
     pct: Math.round(Math.min(totalPct, sbsPct) * 100), technical, start, end };
 }
+function renderCoachWeeklyPlanEditor(coach, agentNames) {
+  const names=Array.from(new Map((agentNames||[]).map(n=>[normalizeCoachIdentity(n),String(n)])).values());
+  if(!names.length) return `<section class="rounded-xl border border-dashed border-slate-300 bg-white p-4"><h3 class="font-bold text-sm text-slate-900">My Weekly Plan</h3><p class="text-xs text-slate-500 mt-1">Your assigned associates will appear here once an administrator links them to your coach profile.</p></section>`;
+  const weekStart=getTabFilter('team-distribution').coachPlanWeek || getMondayDateString();
+  return `<section class="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-sm text-slate-900">My Weekly Plan</h3><p class="text-xs text-slate-500">Update your plan anytime. Changes are saved to your coach profile and synced to the shared workspace.</p></div><label class="text-xs font-semibold text-slate-600">Week starting <input type="date" value="${esc(weekStart)}" onchange="setTabFilter('team-distribution','coachPlanWeek',this.value);renderTeamDistribution()" class="ml-1 rounded-lg border border-slate-300 px-2 py-1.5"/></label></div>
+  <div class="space-y-3">${names.map(name=>{const p=getWeeklyPlanForCoach(coach.id,name,weekStart)||{};const id='coach-plan-'+hashFingerprint(coach.id+'|'+name+'|'+weekStart);return `<form onsubmit="saveCoachSelfServicePlan(event,'${esc(coach.id)}','${esc(name).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}','${esc(weekStart)}')" class="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><strong class="text-sm text-slate-800">${esc(name)}</strong><span class="text-[10px] text-slate-500">${p.updatedAt?'Last updated '+new Date(p.updatedAt).toLocaleString():'Not submitted yet'}</span></div><div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${[['remote','Remote audits'],['sbs','SBS audits'],['coaching','Coaching sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 bg-white p-2"><strong class="text-[11px]">${label}</strong><div class="grid grid-cols-2 gap-2 mt-1"><label class="text-[10px] text-slate-500">Planned<input name="${k}Planned" type="number" min="0" step="1" value="${Number(p[k+'Planned']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed<input name="${k}Completed" type="number" min="0" step="1" value="${Number(p[k+'Completed']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label></div></div>`).join('')}</div><label class="block text-[10px] font-semibold text-slate-500">NOTES / BARRIERS / SUPPORT REQUIRED<textarea name="notes" rows="2" placeholder="Add blockers, workload changes or support needed" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${esc(p.notes||'')}</textarea></label><div class="flex justify-end"><button type="submit" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">Save ${esc(name.split(' ')[0])}'s plan</button></div></form>`;}).join('')}</div></section>`;
+}
+async function saveCoachSelfServicePlan(e, coachId, agentName, weekStart) {
+  e.preventDefault();
+  const context=getActiveCoachContext();
+  if(!context?.coach || context.coach.id!==coachId) return showToast('You can only edit plans for your own coach profile.','warning');
+  if(!getCoachAssignedAgentNames(coachId).some(n=>normalizeCoachIdentity(n)===normalizeCoachIdentity(agentName))) return showToast('This associate is not assigned to your coach profile.','warning');
+  const form=e.currentTarget, data=Object.fromEntries(new FormData(form).entries());
+  const entry={coachId,coachName:context.coach.name,agentName,weekStart,weekEnd:getWeekEndDate(weekStart),notes:String(data.notes||'').trim(),updatedAt:new Date().toISOString()};
+  for(const k of ['remote','sbs','coaching']){
+    entry[k+'Planned']=Math.max(0,parseInt(data[k+'Planned']||'0',10)||0);
+    entry[k+'Completed']=Math.max(0,parseInt(data[k+'Completed']||'0',10)||0);
+    if(entry[k+'Completed']>entry[k+'Planned']) return showToast(`${k==='remote'?'Remote audits':k==='sbs'?'SBS audits':'Coaching sessions'} completed cannot exceed planned.`, 'warning');
+  }
+  if(!Array.isArray(appData.teamWeeklyPlans)) appData.teamWeeklyPlans=[];
+  let existing=appData.teamWeeklyPlans.find(p=>p.coachId===coachId&&normalizeCoachIdentity(p.agentName)===normalizeCoachIdentity(agentName)&&p.weekStart===weekStart);
+  if(existing) Object.assign(existing,entry);
+  else appData.teamWeeklyPlans.unshift({id:'coach-week-'+hashFingerprint(coachId+'|'+agentName+'|'+weekStart),...entry,createdAt:new Date().toISOString()});
+  saveState();
+  const synced = await syncCoachPlanningToSupabase(true);
+  showToast(synced ? 'Your weekly plan was saved and synced for your team.' : 'Your plan was saved on this device, but cloud sync did not complete. Check your connection or ask an admin to review Supabase permissions.', synced ? 'success' : 'warning');
+  renderTeamDistribution();
+}
+
 function renderCoachWeeklyTrackerCards(coachId, agentNames) {
   const names = Array.from(new Map((agentNames || []).map(name => [normalizeCoachIdentity(name), String(name)])).values());
   const existing = (appData.teamWeeklyPlans || []).filter(p => p.coachId === coachId && (!names.length || names.some(n => normalizeCoachIdentity(n) === normalizeCoachIdentity(p.agentName))));
@@ -6012,7 +6041,7 @@ function renderCoachDistributionView(context) {
     <div class="flex flex-wrap items-center justify-between gap-3"><div><h3 class="font-bold text-slate-900 text-base">My Assigned Team</h3><p class="text-xs text-slate-500">Only agents explicitly assigned to <strong>${esc(coach.name)}</strong> are shown.</p></div><span class="rounded-full bg-indigo-50 text-indigo-700 px-3 py-1 text-xs font-bold">${agents.length} assigned agents</span></div>
     <p class="text-[11px] text-emerald-700">Coach profile matched to signed-in email: ${esc(qaAuthUser?.email||'')}</p>
     ${agents.length ? `<div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th></tr></thead><tbody>${agents.map(a=>`<tr class="border-t border-slate-100"><td class="p-2 font-semibold">${esc(a.name)}</td><td class="p-2">${esc(a.supervisor)}</td><td class="p-2">${esc(a.lob)}</td><td class="p-2">${esc(a.channel)}</td></tr>`).join('')}</tbody></table></div>`:`<p class="text-xs text-slate-500 border border-dashed rounded-lg p-5 text-center">No agents are assigned to your coach profile yet.</p>`}
-  </section>${renderAssociateSchedulePanel(allowed)}${renderCoachWeeklyTrackerCards(coach.id, assignedNames)}`;
+  </section>${renderAssociateSchedulePanel(allowed)}${renderCoachWeeklyPlanEditor(coach, assignedNames)}${renderCoachWeeklyTrackerCards(coach.id, assignedNames)}`;
 }
 
 // Associate schedule upload and day-by-day availability view.
@@ -6020,37 +6049,38 @@ window._associateScheduleUploadSummary = window._associateScheduleUploadSummary 
 function scheduleDateFromHeader(value, year = new Date().getFullYear()) {
   if (value === null || value === undefined || value === '') return '';
   const toIso = (y, mo, day) => {
+    y=Number(y); mo=Number(mo); day=Number(day);
+    if (y < 100) y += 2000;
     const d = new Date(Date.UTC(y, mo - 1, day));
     return (mo >= 1 && mo <= 12 && day >= 1 && d.getUTCFullYear() === y && d.getUTCMonth() === mo - 1 && d.getUTCDate() === day)
       ? `${y}-${String(mo).padStart(2,'0')}-${String(day).padStart(2,'0')}` : '';
   };
-  // Excel date serials (date headers are whole-day values).
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 20000 && value <= 90000) {
-    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000);
-    return Number.isNaN(d.getTime()) ? '' : `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
-  }
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return `${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`;
-  }
-  const raw = String(value).trim();
-  if (!raw || /^invalid date$/i.test(raw)) return '';
+  const fromSerial = n => {
+    if (!Number.isFinite(n) || n < 20000 || n > 90000) return '';
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000);
+    return toIso(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate());
+  };
+  if (typeof value === 'number') return fromSerial(value);
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return toIso(value.getFullYear(),value.getMonth()+1,value.getDate());
+  const raw = String(value).trim().replace(/^['"]|['"]$/g,'');
+  if (!raw || /^(invalid date|null|undefined)$/i.test(raw)) return '';
+  // Excel serials sometimes arrive as text in CSV/JSON exports.
+  if (/^\d{5}(?:\.\d+)?$/.test(raw)) { const serial=fromSerial(Number(raw)); if(serial)return serial; }
   let m = raw.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})(?:[-\s/](\d{2,4}))?$/);
   if (m) {
     const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
     const mo=months.indexOf(m[2].slice(0,3).toLowerCase())+1;
-    let y=m[3]?Number(m[3]):year; if(y<100)y+=2000;
-    return toIso(y, mo, Number(m[1]));
+    return toIso(m[3]?Number(m[3]):year,mo,Number(m[1]));
   }
   m=raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T\s])/);
   if(m) return toIso(Number(m[1]),Number(m[2]),Number(m[3]));
-  // JavaScript Date strings: read the written calendar date directly to avoid timezone day shifts.
-  m=raw.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)?\s*([A-Za-z]{3})\s+(\d{1,2})\s+(\d{4})/i);
+  // Browser/Excel date strings. Parse their explicit calendar portion, never timezone-shift it.
+  m=raw.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)?[,]?\s*([A-Za-z]{3})\s+(\d{1,2})[,]?\s+(\d{4})/i);
   if(m){const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];return toIso(Number(m[3]),months.indexOf(m[1].toLowerCase())+1,Number(m[2]));}
-  // Common date strings such as ISO timestamps and browser-readable dates.
-  const parsed = new Date(raw);
-  if (!Number.isNaN(parsed.getTime())) return `${parsed.getFullYear()}-${String(parsed.getMonth()+1).padStart(2,'0')}-${String(parsed.getDate()).padStart(2,'0')}`;
   m=raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
-  if(m){const a=Number(m[1]),b=Number(m[2]);let y=Number(m[3]);if(y<100)y+=2000;const day=a>12?a:(b>12?b:a),mo=a>12?b:(b>12?a:b);return toIso(y,mo,day);}
+  if(m){const a=Number(m[1]),b=Number(m[2]);let y=Number(m[3]);if(y<100)y+=2000;const mo=a>12?b:(b>12?a:a),day=a>12?a:(b>12?b:b);return toIso(y,mo,day);}
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) return toIso(parsed.getFullYear(),parsed.getMonth()+1,parsed.getDate());
   return '';
 }
 function normalizeScheduleShift(value) {
@@ -6129,9 +6159,9 @@ function renderAssociateSchedulePanel(allowedNames=null){
  const visible=records.filter(r=>!allowedNames||allowedNames.has(normalizeCoachIdentity(r.agentName)));
  const dayRows=visible.filter(r=>{const v=String(r.shifts?.[selected]||'').trim();return v&&!/^off$/i.test(v);}).sort((a,b)=>String(a.agentName).localeCompare(String(b.agentName)));
  const offRows=visible.filter(r=>/^off$/i.test(String(r.shifts?.[selected]||'').trim())).sort((a,b)=>String(a.agentName).localeCompare(String(b.agentName)));
- const dateLabel=d=>{const m=String(d||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);if(!m)return 'Invalid date';const x=new Date(Date.UTC(Number(m[1]),Number(m[2])-1,Number(m[3])));return Number.isNaN(x.getTime())?'Invalid date':x.toLocaleDateString(undefined,{timeZone:'UTC',weekday:'short',day:'numeric',month:'short',year:'numeric'});};
+ const dateLabel=d=>{const iso=scheduleDateFromHeader(d);if(!iso)return String(d||'Schedule date');const [y,mo,day]=iso.split('-').map(Number);const x=new Date(Date.UTC(y,mo-1,day));return x.toLocaleDateString(undefined,{timeZone:'UTC',weekday:'short',day:'numeric',month:'short',year:'numeric'});};
  if(!records.length)return `<section class="bg-white rounded-xl border border-dashed border-slate-300 p-4 space-y-2"><h3 class="font-bold text-slate-900 text-sm">Associate Schedule & Planning Availability</h3><p class="text-xs text-slate-500">${allowedNames?'No associate schedule has been uploaded by an administrator yet.':'Upload the associate schedule (Excel, CSV or TSV). The full schedule will not be displayed; coaches will select a date to view availability.'}</p>${allowedNames?'':'<input type="file" accept=".csv,.tsv,.txt,.xlsx,.xls" onchange="handleAssociateScheduleFile(this)" class="w-full text-xs border border-slate-300 rounded-lg p-2 bg-slate-50"/>'}</section>`;
- return `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Associate Schedule & Planning Availability</h3><p class="text-xs text-slate-500">${visible.length} associates · ${dates.length} schedule dates · Full schedule hidden</p></div>${allowedNames?'':'<label class="text-xs font-semibold text-indigo-700 cursor-pointer">Update schedule<input type="file" accept=".csv,.tsv,.txt,.xlsx,.xls" onchange="handleAssociateScheduleFile(this)" class="hidden"/></label>'}</div><div class="flex flex-wrap gap-2">${dates.map(d=>`<button type="button" onclick="setTabFilter('team-distribution','scheduleDate','${d}');renderTeamDistribution()" class="rounded-lg border px-3 py-2 text-xs font-semibold ${d===selected?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(dateLabel(d))}</button>`).join('')}</div>${selected?`<div class="flex flex-wrap items-center justify-between gap-2"><strong class="text-xs text-slate-800">${esc(dateLabel(selected))}</strong><span class="text-[11px] text-emerald-700">${dayRows.length} on shift · ${offRows.length} off</span></div><div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Associate</th><th class="p-2 text-left">Shift</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Channel</th><th class="p-2 text-left">Route</th></tr></thead><tbody>${dayRows.map(r=>`<tr class="border-t border-slate-100"><td class="p-2 font-semibold">${esc(r.agentName)}</td><td class="p-2"><span class="rounded-md bg-indigo-50 text-indigo-700 px-2 py-1 font-bold">${esc(r.shifts[selected])}</span></td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2">${esc(r.route)}</td></tr>`).join('')}${!dayRows.length?'<tr><td colspan="6" class="p-4 text-center text-slate-400">No associates are scheduled to work on this date.</td></tr>':''}</tbody></table></div><details class="rounded-lg border border-slate-200 p-3"><summary class="cursor-pointer text-xs font-semibold text-slate-700">View days off (${offRows.length})</summary><div class="mt-2 flex flex-wrap gap-2">${offRows.map(r=>`<span class="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] text-slate-600">${esc(r.agentName)} · OFF</span>`).join('')||'<span class="text-xs text-slate-400">No days off recorded.</span>'}</div></details>`:''}</section>`;
+ return `<section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Associate Schedule & Planning Availability</h3><p class="text-xs text-slate-500">${visible.length} associates · ${dates.length} schedule dates · Full schedule hidden</p></div>${allowedNames?'':'<label class="text-xs font-semibold text-indigo-700 cursor-pointer">Update schedule<input type="file" accept=".csv,.tsv,.txt,.xlsx,.xls" onchange="handleAssociateScheduleFile(this)" class="hidden"/></label>'}</div><div class="flex flex-wrap gap-2">${dates.map(d=>`<button type="button" onclick="setTabFilter('team-distribution','scheduleDate','${d}');renderTeamDistribution()" class="rounded-lg border px-3 py-2 text-xs font-semibold ${d===selected?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(dateLabel(d))}</button>`).join('')}</div>${selected?`<div class="flex flex-wrap items-center justify-between gap-2"><strong class="text-xs text-slate-800">${esc(dateLabel(selected))}</strong><span class="text-[11px] text-emerald-700">${dayRows.length} on shift · ${offRows.length} off</span></div><div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Associate</th><th class="p-2 text-left">Shift</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Channel</th><th class="p-2 text-left">Route</th></tr></thead><tbody>${dayRows.map(r=>`<tr class="border-t border-slate-100"><td class="p-2 font-semibold">${esc(r.agentName)}</td><td class="p-2"><span class="rounded-md bg-indigo-50 text-indigo-700 px-2 py-1 font-bold">${esc(normalizeScheduleShift(r.shifts[selected]))}</span></td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2">${esc(r.route)}</td></tr>`).join('')}${!dayRows.length?'<tr><td colspan="6" class="p-4 text-center text-slate-400">No associates are scheduled to work on this date.</td></tr>':''}</tbody></table></div><details class="rounded-lg border border-slate-200 p-3"><summary class="cursor-pointer text-xs font-semibold text-slate-700">View days off (${offRows.length})</summary><div class="mt-2 flex flex-wrap gap-2">${offRows.map(r=>`<span class="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] text-slate-600">${esc(r.agentName)} · OFF</span>`).join('')||'<span class="text-xs text-slate-400">No days off recorded.</span>'}</div></details>`:''}</section>`;
 }
 
 function renderTeamDistribution() {

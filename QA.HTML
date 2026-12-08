@@ -7691,29 +7691,17 @@ async function loadCoachPlanningFromSupabase() {
     })).filter(row => row.coachId && row.agentName);
     appData.coachAssignments = cloudAssignments;
 
-    // Attach each existing performance profile to the coach assigned in Supabase.
-    // Match on stable agent_id first, then normalized agent name as a fallback.
+    // Performance Profile assignments are authoritative. Do not overwrite a
+    // profile's coachId from the legacy qa_coach_agent_assignments table.
     if (!Array.isArray(appData.agentProfiles)) appData.agentProfiles = [];
-    const byAgentId = new Map();
-    const byAgentName = new Map();
-    cloudAssignments.forEach(a => {
-      if (a.agentId) byAgentId.set(String(a.agentId), a);
-      byAgentName.set(normalizeCoachIdentity(a.agentName), a);
-    });
-    appData.agentProfiles.forEach(profile => {
-      const profileIds = [profile.agentId, profile.agent_id, profile.id].filter(Boolean).map(String);
-      let assignment = null;
-      for (const id of profileIds) {
-        if (byAgentId.has(id)) { assignment = byAgentId.get(id); break; }
-      }
-      const profileName = profile.name || profile.agentName || profile.agent_name || '';
-      if (!assignment && profileName) assignment = byAgentName.get(normalizeCoachIdentity(profileName));
-      if (assignment) {
-        profile.coachId = assignment.coachId;
-        profile.agentId = assignment.agentId || profile.agentId || '';
-        profile.name = profileName || assignment.agentName;
-      }
-    });
+    appData.coachAssignments = appData.agentProfiles
+      .filter(profile => profile && profile.coachId && String(profile.name || profile.agentName || profile.agent_name || '').trim())
+      .map(profile => ({
+        id: `profile-assignment-${profile.id}`,
+        coachId: String(profile.coachId),
+        agentId: String(profile.agentId || profile.id || ''),
+        agentName: String(profile.name || profile.agentName || profile.agent_name).trim()
+      }));
 
     const coachName = id => (appData.teamMembers || []).find(m => String(m.id) === String(id))?.name || String(id || '');
     appData.teamWeeklyPlans = (planResult.data || []).map(row => ({
@@ -8056,6 +8044,119 @@ renderCoachDistributionView = function(context) {
   }
 };
 
+
+/* ===== Performance Profile is the source of truth for Team Distribution visibility =====
+   An associate appears in Team Distribution only when their Agent Development
+   Profile is assigned to a coach. Coach views are restricted to the signed-in
+   coach's profile assignment. Legacy roster/coachAssignments rows are not used
+   to grant visibility. */
+function getProfileAssignedAgentProfiles(coachId) {
+  return (agentProfileStore() || []).filter(profile =>
+    profile && String(profile.coachId || '') === String(coachId || '') &&
+    String(profile.name || profile.agentName || profile.agent_name || '').trim()
+  );
+}
+function getProfileAssignedAgentNames(coachId) {
+  return getProfileAssignedAgentProfiles(coachId)
+    .map(profile => String(profile.name || profile.agentName || profile.agent_name || '').trim());
+}
+getCoachAssignedAgentNames = function(coachId) {
+  return getProfileAssignedAgentNames(coachId);
+};
+// Do not auto-create legacy roster assignments: doing so could expose agents
+// who are not assigned in Individual Performance.
+ensureCoachAssignmentsFromRoster = function() {};
+
+const _qaRenderCoachDistributionProfileScoped = renderCoachDistributionView;
+renderCoachDistributionView = function(context) {
+  const coach = context && context.coach;
+  if (!coach) return _qaRenderCoachDistributionProfileScoped(context);
+
+  const profiles = getProfileAssignedAgentProfiles(coach.id);
+  const rosterByName = new Map((appData.teamRoster || []).map(row =>
+    [normalizeCoachIdentity(row.agentName), row]
+  ));
+  const assignedNames = profiles.map(profile =>
+    String(profile.name || profile.agentName || profile.agent_name).trim()
+  );
+  const allowed = new Set(assignedNames.map(normalizeCoachIdentity));
+  const originalRoster = appData.teamRoster;
+  const originalAssignments = appData.coachAssignments;
+
+  // Include profile-assigned associates even when they are not in the uploaded roster.
+  appData.teamRoster = profiles.map(profile => {
+    const name = String(profile.name || profile.agentName || profile.agent_name).trim();
+    const roster = rosterByName.get(normalizeCoachIdentity(name)) || {};
+    return {
+      ...roster,
+      agentName: name,
+      supervisor: roster.supervisor || profile.supervisor || '',
+      lob: roster.lob || profile.lob || '',
+      channel: roster.channel || profile.channel || ''
+    };
+  });
+  appData.coachAssignments = profiles.map(profile => ({
+    id: `profile-assignment-${profile.id}`,
+    coachId: String(coach.id),
+    agentId: String(profile.agentId || profile.id || ''),
+    agentName: String(profile.name || profile.agentName || profile.agent_name).trim()
+  }));
+
+  try {
+    return _qaRenderCoachDistributionProfileScoped(context);
+  } finally {
+    appData.teamRoster = originalRoster;
+    appData.coachAssignments = originalAssignments;
+  }
+};
+
+// Admin view: show only associates assigned in Individual Performance.
+// Keep all coaches available in the admin filters, but do not surface unassigned
+// roster rows or legacy assignments as Team Distribution members.
+const _qaRenderTeamDistributionProfileScoped = renderTeamDistribution;
+renderTeamDistribution = function() {
+  if (getActiveCoachContext()) {
+    _qaRenderTeamDistributionProfileScoped();
+    return;
+  }
+  const originalRoster = appData.teamRoster;
+  const originalAssignments = appData.coachAssignments;
+  const rosterByName = new Map((originalRoster || []).map(row =>
+    [normalizeCoachIdentity(row.agentName), row]
+  ));
+  const profiles = agentProfileStore().filter(profile =>
+    profile && String(profile.coachId || '') &&
+    String(profile.name || profile.agentName || profile.agent_name || '').trim()
+  );
+
+  appData.teamRoster = profiles.map(profile => {
+    const name = String(profile.name || profile.agentName || profile.agent_name).trim();
+    const roster = rosterByName.get(normalizeCoachIdentity(name)) || {};
+    return {
+      ...roster,
+      agentName: name,
+      supervisor: roster.supervisor || profile.supervisor || '',
+      lob: roster.lob || profile.lob || '',
+      channel: roster.channel || profile.channel || '',
+      qa: roster.qa || profile.qa || ''
+    };
+  });
+  appData.coachAssignments = profiles.map(profile => ({
+    id: `profile-assignment-${profile.id}`,
+    coachId: String(profile.coachId),
+    agentId: String(profile.agentId || profile.id || ''),
+    agentName: String(profile.name || profile.agentName || profile.agent_name).trim()
+  }));
+
+  try {
+    _qaRenderTeamDistributionProfileScoped();
+  } finally {
+    appData.teamRoster = originalRoster;
+    appData.coachAssignments = originalAssignments;
+  }
+};
+
 </script>
 </body>
 </html>
+make sure that agent assigned under specefic coach in performance profile tab are the only agents showing in the team distribution tab and each coach should see only member assigned to them

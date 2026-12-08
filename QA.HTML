@@ -7700,6 +7700,256 @@ async function refreshExistingSupabaseData() {
   }
 }
 
+
+/* ===== Persistence + collapsed weekly plan enhancement ===== */
+const _qaSaveStateBeforeDurableSync = saveState;
+saveState = function(options = {syncMeta:true}) {
+  _qaSaveStateBeforeDurableSync(options);
+  if (options.syncMeta !== false && sbClient && qaAuthUser && sbConfig.autoSync) {
+    clearTimeout(window._qaDurableWorkspaceTimer);
+    window._qaDurableWorkspaceTimer = setTimeout(async () => {
+      const metaOk = await pushWorkspaceMetadataToSupabase(true);
+      const calOk = await syncCalibrationsToSupabase(true);
+      if (!metaOk || !calOk) console.warn('Agent profile / calibration cloud sync needs attention.', sbStatus.error || '');
+    }, 850);
+  }
+};
+
+async function syncCalibrationsToSupabase(silent = false) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws = sbConfig.workspaceId || 'default';
+    const rows = (appData.calibrations || []).map(c => ({
+      id: String(c.id), workspace_id: ws, program: String(c.program || ''),
+      calibration_date: c.date || null, calibration_week: String(c.week || ''),
+      alignment_score: Number(c.alignmentScore || 0), payload: c,
+      updated_at: new Date().toISOString()
+    }));
+    if (rows.length) {
+      const {error} = await sbClient.from('qa_calibrations').upsert(rows, {onConflict:'workspace_id,id'});
+      if (error) throw error;
+    }
+    sbStatus.calibrationSyncError = '';
+    return true;
+  } catch (err) {
+    sbStatus.calibrationSyncError = err.message || 'Calibration sync failed';
+    console.warn('Calibration sync failed:', err);
+    if (!silent) showToast('Calibration sync failed: ' + sbStatus.calibrationSyncError, 'warning');
+    return false;
+  }
+}
+async function loadCalibrationsFromSupabase(silent = true) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const {data,error} = await sbClient.from('qa_calibrations').select('payload').eq('workspace_id', sbConfig.workspaceId || 'default').order('calibration_date', {ascending:false});
+    if (error) throw error;
+    const cloud = (data || []).map(r => r.payload).filter(Boolean);
+    if (cloud.length) {
+      const byId = new Map((appData.calibrations || []).map(c => [String(c.id), c]));
+      cloud.forEach(c => byId.set(String(c.id), c));
+      appData.calibrations = [...byId.values()].sort((a,b) => String(b.date||'').localeCompare(String(a.date||'')));
+      saveState({syncMeta:false});
+    }
+    return true;
+  } catch (err) {
+    console.warn('Could not load calibration records:', err);
+    if (!silent) showToast('Could not load calibrations from Supabase: ' + (err.message || err), 'warning');
+    return false;
+  }
+}
+
+const _qaPullAllBeforeCalibrationFetch = pullAllDataFromSupabase;
+pullAllDataFromSupabase = async function(silent=false, onStatus=null) {
+  const ok = await _qaPullAllBeforeCalibrationFetch(silent, onStatus);
+  if (ok) await loadCalibrationsFromSupabase(silent);
+  return ok;
+};
+const _qaLoadMetadataBeforeCalibrationFetch = loadWorkspaceMetadataFromSupabase;
+loadWorkspaceMetadataFromSupabase = async function(silent=true) {
+  const ok = await _qaLoadMetadataBeforeCalibrationFetch(silent);
+  if (ok) await loadCalibrationsFromSupabase(silent);
+  return ok;
+};
+
+// Coach-only weekly editor: collapsed by default, one expandable card per associate.
+renderCoachWeeklyPlanEditor = function(coach, agentNames) {
+  const names = Array.from(new Map((agentNames || []).map(n => [normalizeCoachIdentity(n), String(n)])).values());
+  if (!names.length) return `<section class="rounded-xl border border-dashed border-slate-300 bg-white p-4"><h3 class="font-bold text-sm text-slate-900">My Weekly Plans</h3><p class="text-xs text-slate-500 mt-1">Your assigned associates will appear here once linked to your coach profile.</p></section>`;
+  const weekStart = getTabFilter('team-distribution','coachPlanWeek') || getMondayDateString();
+  const savedWeeks = Array.from(new Set([getMondayDateString(), ...(appData.teamWeeklyPlans || []).filter(p => p.coachId === coach.id).map(p => String(p.weekStart || '')).filter(Boolean)])).sort((a,b) => b.localeCompare(a));
+  const escName = n => esc(n).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  return `<section class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+    <details>
+      <summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-3 px-4 py-4 hover:bg-slate-50">
+        <div><div class="font-bold text-sm text-slate-900">Weekly Plans</div><p class="text-xs text-slate-500 mt-1">${names.length} assigned associates · Targets: 5 Remote / 2 SBS / 1 Coaching per week</p></div>
+        <div class="flex items-center gap-2"><span class="text-xs text-indigo-700 font-semibold">Expand plans</span><span class="text-slate-400">⌄</span></div>
+      </summary>
+      <div class="border-t border-slate-200 p-4 space-y-3">
+        <div class="flex flex-wrap items-center gap-2"><label class="text-xs font-semibold text-slate-600">Week <select onchange="setTabFilter('team-distribution','coachPlanWeek',this.value);renderTeamDistribution()" class="ml-1 rounded-lg border border-slate-300 px-2 py-1.5">${savedWeeks.map(w=>`<option value="${esc(w)}" ${w===weekStart?'selected':''}>Week of ${esc(w)}</option>`).join('')}</select></label><input aria-label="Choose week" type="date" value="${esc(weekStart)}" onchange="setTabFilter('team-distribution','coachPlanWeek',getMondayDateString(this.value));renderTeamDistribution()" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"/></div>
+        <div class="space-y-2">${names.map(name => {
+          const p = getWeeklyPlanForCoach(coach.id,name,weekStart) || {};
+          const hasPlan = Boolean(p.id);
+          const pid = hasPlan ? String(p.id) : '';
+          return `<details class="rounded-xl border border-slate-200 bg-slate-50">
+            <summary class="cursor-pointer list-none flex items-center justify-between gap-2 px-3 py-3"><div><strong class="text-sm text-slate-800">${esc(name)}</strong><div class="text-[10px] text-slate-500 mt-0.5">${hasPlan ? `Remote ${Number(p.remoteCompleted||0)}/${Number(p.remotePlanned||5)} · SBS ${Number(p.sbsCompleted||0)}/${Number(p.sbsPlanned||2)} · Coaching ${Number(p.coachingCompleted||0)}/${Number(p.coachingPlanned||1)}` : 'No plan saved for this week'}</div></div><span class="text-xs text-indigo-700">${hasPlan?'Edit plan':'Create plan'} ⌄</span></summary>
+            <form onsubmit="saveCoachSelfServicePlan(event,'${esc(coach.id)}','${escName(name)}','${esc(weekStart)}')" class="border-t border-slate-200 bg-white p-3 space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${[['remote','Remote audits',5],['sbs','SBS audits',2],['coaching','Coaching sessions',1]].map(([k,label,def])=>`<div class="rounded-lg border border-slate-200 p-2"><strong class="text-[11px]">${label}</strong><div class="grid grid-cols-2 gap-2 mt-1"><label class="text-[10px] text-slate-500">Target<input name="${k}Planned" type="number" min="0" step="1" value="${Number(p[k+'Planned'] ?? def)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed<input name="${k}Completed" type="number" min="0" step="1" value="${Number(p[k+'Completed']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label></div></div>`).join('')}</div>
+              <label class="block text-[10px] font-semibold text-slate-500">NOTES / BARRIERS / SUPPORT REQUIRED<textarea name="notes" rows="2" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" placeholder="Add blockers, workload changes or support needed">${esc(p.notes||'')}</textarea></label>
+              <div class="flex flex-wrap justify-end gap-2"><button type="submit" class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white">${hasPlan?'Save changes':'Create weekly plan'}</button>${hasPlan?`<button type="button" onclick="deleteCoachSelfServicePlan('${esc(pid)}','${esc(coach.id)}','${escName(name)}')" class="rounded-lg border border-rose-200 px-4 py-2 text-xs font-semibold text-rose-700">Delete plan</button>`:''}</div>
+            </form>
+          </details>`;
+        }).join('')}</div>
+      </div>
+    </details>
+  </section>`;
+};
+
+// Enforce defaults for new plans, keep updates scoped to the signed-in coach,
+// and make saves/deletes explicit cloud operations (not only debounced autosync).
+const _qaSaveCoachSelfServicePlan = saveCoachSelfServicePlan;
+saveCoachSelfServicePlan = async function(e, coachId, agentName, weekStart) {
+  e.preventDefault();
+  const context = getActiveCoachContext();
+  if (!context?.coach || String(context.coach.id) !== String(coachId)) return showToast('You can only edit plans for your own coach profile.','warning');
+  if (!getCoachAssignedAgentNames(coachId).some(n => normalizeCoachIdentity(n) === normalizeCoachIdentity(agentName))) return showToast('This associate is not assigned to your coach profile.','warning');
+  const form = e.currentTarget, data = Object.fromEntries(new FormData(form).entries());
+  const entry = {coachId, coachName:context.coach.name, agentName, weekStart, weekEnd:getWeekEndDate(weekStart), notes:String(data.notes||'').trim(), updatedAt:new Date().toISOString(), updatedBy:qaAuthUser?.email||''};
+  for (const [k,def] of [['remote',5],['sbs',2],['coaching',1]]) {
+    entry[k+'Planned'] = Math.max(0, parseInt(data[k+'Planned'] ?? String(def),10) || 0);
+    entry[k+'Completed'] = Math.max(0, parseInt(data[k+'Completed'] || '0',10) || 0);
+    if (entry[k+'Completed'] > entry[k+'Planned']) return showToast(`${k} completed cannot exceed its target.`,'warning');
+  }
+  if (!Array.isArray(appData.teamWeeklyPlans)) appData.teamWeeklyPlans=[];
+  let old = appData.teamWeeklyPlans.find(p => String(p.coachId)===String(coachId) && normalizeCoachIdentity(p.agentName)===normalizeCoachIdentity(agentName) && String(p.weekStart)===String(weekStart));
+  if (old) Object.assign(old,entry);
+  else appData.teamWeeklyPlans.unshift({id:'coach-week-'+hashFingerprint(coachId+'|'+agentName+'|'+weekStart),...entry,createdAt:new Date().toISOString()});
+  saveState();
+  const synced = await syncCoachPlanningToSupabase(true);
+  renderTeamDistribution();
+  showToast(synced ? 'Weekly plan saved to Supabase.' : 'Plan saved locally, but Supabase sync failed. Check coach table permissions.', synced?'success':'warning');
+};
+async function deleteCoachSelfServicePlan(id, coachId, agentName) {
+  const context = getActiveCoachContext();
+  if (!context?.coach || String(context.coach.id)!==String(coachId)) return showToast('You can only delete your own coach plans.','warning');
+  if (!getCoachAssignedAgentNames(coachId).some(n=>normalizeCoachIdentity(n)===normalizeCoachIdentity(agentName))) return showToast('This associate is not assigned to your coach profile.','warning');
+  if (!confirm(`Delete the weekly plan for ${agentName}?`)) return;
+  const ws = sbConfig.workspaceId || 'default';
+  let cloudOk = false;
+  if (sbClient && qaAuthUser) {
+    const {error} = await sbClient.from('qa_coach_weekly_plans').delete().eq('workspace_id',ws).eq('id',String(id)).eq('coach_id',String(coachId));
+    cloudOk = !error;
+    if (error) console.warn('Weekly plan delete failed:',error);
+  }
+  appData.teamWeeklyPlans = (appData.teamWeeklyPlans||[]).filter(p=>String(p.id)!==String(id));
+  saveState(); renderTeamDistribution();
+  showToast(cloudOk?'Weekly plan deleted from Supabase.':'Plan deleted locally; cloud deletion needs a permissions check.',cloudOk?'success':'warning');
+}
+
+
+/* ===== Dedicated cloud persistence for every associate profile field ===== */
+async function syncAgentProfilesToSupabase(silent = false) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws = sbConfig.workspaceId || 'default';
+    const isAdmin = appData.config.currentUserRole === 'Admin' || qaIsWorkspaceAdmin;
+    const email = normalizeCoachIdentity(qaAuthUser.email);
+    const ownCoach = (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.email) === email);
+    const rows = (appData.agentProfiles || []).filter(p => isAdmin || (ownCoach && String(p.coachId || '') === String(ownCoach.id))).map(p => ({
+      id: String(p.id || p.agentId || 'profile-' + hashFingerprint(p.name || p.agentName || JSON.stringify(p))),
+      workspace_id: ws, coach_id: String(p.coachId || ''),
+      agent_id: String(p.agentId || p.agent_id || ''),
+      agent_name: String(p.name || p.agentName || p.agent_name || ''),
+      payload: p, updated_at: new Date().toISOString()
+    }));
+    if (rows.length) {
+      const {error} = await sbClient.from('qa_agent_performance_profiles').upsert(rows, {onConflict:'workspace_id,id'});
+      if (error) throw error;
+    }
+    return true;
+  } catch (err) {
+    console.warn('Agent performance profile sync failed:',err);
+    if (!silent) showToast('Agent profile sync failed: ' + (err.message || err),'warning');
+    return false;
+  }
+}
+async function loadAgentProfilesFromSupabase(silent = true) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws = sbConfig.workspaceId || 'default';
+    const {data,error} = await sbClient.from('qa_agent_performance_profiles').select('id,coach_id,agent_id,agent_name,payload,updated_at').eq('workspace_id',ws);
+    if (error) throw error;
+    const cloudRows = data || [];
+    if (!cloudRows.length) return true;
+    const byId = new Map((appData.agentProfiles || []).map(p => [String(p.id || p.agentId || p.agentName || p.name),p]));
+    cloudRows.forEach(row => {
+      if (!row.payload) return;
+      const key = String(row.payload.id || row.id || row.agent_id || row.agent_name);
+      byId.set(key, {...(byId.get(key)||{}), ...row.payload, id:row.payload.id || row.id, coachId:row.coach_id || row.payload.coachId || '', agentId:row.agent_id || row.payload.agentId || '', name:row.agent_name || row.payload.name || row.payload.agentName || ''});
+    });
+    appData.agentProfiles = [...byId.values()];
+    saveState({syncMeta:false});
+    return true;
+  } catch (err) {
+    console.warn('Could not load agent performance profiles:',err);
+    if (!silent) showToast('Could not load agent profiles from Supabase: ' + (err.message || err),'warning');
+    return false;
+  }
+}
+const _qaSaveStateWithDedicatedProfiles = saveState;
+saveState = function(options = {syncMeta:true}) {
+  _qaSaveStateWithDedicatedProfiles(options);
+  if (options.syncMeta !== false && sbClient && qaAuthUser && sbConfig.autoSync) {
+    clearTimeout(window._qaProfileSyncTimer);
+    window._qaProfileSyncTimer = setTimeout(() => syncAgentProfilesToSupabase(true), 950);
+  }
+};
+const _qaLoadMetadataWithDedicatedProfiles = loadWorkspaceMetadataFromSupabase;
+loadWorkspaceMetadataFromSupabase = async function(silent=true) {
+  const ok = await _qaLoadMetadataWithDedicatedProfiles(silent);
+  if (ok) await loadAgentProfilesFromSupabase(silent);
+  return ok;
+};
+const _qaPullWithDedicatedProfiles = pullAllDataFromSupabase;
+pullAllDataFromSupabase = async function(silent=false,onStatus=null) {
+  const ok = await _qaPullWithDedicatedProfiles(silent,onStatus);
+  if (ok) await loadAgentProfilesFromSupabase(silent);
+  return ok;
+};
+const _qaRemoveAgentProfileCloud = removeAgentProfile;
+removeAgentProfile = async function(agentId) {
+  const profile = (appData.agentProfiles || []).find(p => String(p.id) === String(agentId));
+  const profileId = String(profile?.id || agentId || '');
+  _qaRemoveAgentProfileCloud(agentId);
+  if (sbClient && qaAuthUser && profileId) {
+    const {error} = await sbClient.from('qa_agent_performance_profiles').delete().eq('workspace_id',sbConfig.workspaceId || 'default').eq('id',profileId);
+    if (error) showToast('Profile removed locally, but cloud delete failed: ' + error.message,'warning');
+  }
+};
+const _qaDeleteCalibrationCloud = deleteCalibrationSession;
+deleteCalibrationSession = async function(sessionId, program) {
+  _qaDeleteCalibrationCloud(sessionId,program);
+  if (sbClient && qaAuthUser) {
+    const {error} = await sbClient.from('qa_calibrations').delete().eq('workspace_id',sbConfig.workspaceId || 'default').eq('id',String(sessionId));
+    if (error) showToast('Calibration deleted locally, but cloud delete failed: ' + error.message,'warning');
+  }
+};
+
+
+const _qaPushAllWithDedicatedTables = pushAllLocalDataToSupabase;
+pushAllLocalDataToSupabase = async function(onStatus=null) {
+  const ok = await _qaPushAllWithDedicatedTables(onStatus);
+  if (!ok) return false;
+  if (onStatus) onStatus('Syncing all agent performance profiles and calibration sessions...');
+  const [profilesOk, calibrationsOk] = await Promise.all([
+    syncAgentProfilesToSupabase(true), syncCalibrationsToSupabase(true)
+  ]);
+  if (!profilesOk || !calibrationsOk) {
+    showToast('Workspace data uploaded, but profile or calibration tables need attention. Check Supabase permissions.', 'warning');
+    return false;
+  }
+  return true;
+};
+
 </script>
 </body>
 </html>

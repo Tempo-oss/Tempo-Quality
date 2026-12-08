@@ -849,10 +849,36 @@ create policy "Admins manage all weekly plans" on public.qa_coach_weekly_plans
   using (exists (select 1 from public.qa_workspace_admins a where a.workspace_id = qa_coach_weekly_plans.workspace_id and lower(a.admin_email) = lower(auth.jwt() ->> 'email')))
   with check (exists (select 1 from public.qa_workspace_admins a where a.workspace_id = qa_coach_weekly_plans.workspace_id and lower(a.admin_email) = lower(auth.jwt() ->> 'email')));
 drop policy if exists "Coaches manage own weekly plans" on public.qa_coach_weekly_plans;
-create policy "Coaches manage own weekly plans" on public.qa_coach_weekly_plans
+create policy "Coaches manage only assigned-agent weekly plans" on public.qa_coach_weekly_plans
   for all to authenticated
-  using (exists (select 1 from public.qa_coach_profiles c where c.workspace_id = qa_coach_weekly_plans.workspace_id and c.id = qa_coach_weekly_plans.coach_id and lower(c.coach_email) = lower(auth.jwt() ->> 'email')))
-  with check (exists (select 1 from public.qa_coach_profiles c where c.workspace_id = qa_coach_weekly_plans.workspace_id and c.id = qa_coach_weekly_plans.coach_id and lower(c.coach_email) = lower(auth.jwt() ->> 'email')));
+  using (
+    exists (
+      select 1 from public.qa_coach_profiles c
+      where c.workspace_id = qa_coach_weekly_plans.workspace_id
+        and c.id = qa_coach_weekly_plans.coach_id
+        and lower(trim(c.coach_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+    and exists (
+      select 1 from public.qa_coach_agent_assignments a
+      where a.workspace_id = qa_coach_weekly_plans.workspace_id
+        and a.coach_id = qa_coach_weekly_plans.coach_id
+        and lower(trim(a.agent_name)) = lower(trim(qa_coach_weekly_plans.agent_name))
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.qa_coach_profiles c
+      where c.workspace_id = qa_coach_weekly_plans.workspace_id
+        and c.id = qa_coach_weekly_plans.coach_id
+        and lower(trim(c.coach_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+    and exists (
+      select 1 from public.qa_coach_agent_assignments a
+      where a.workspace_id = qa_coach_weekly_plans.workspace_id
+        and a.coach_id = qa_coach_weekly_plans.coach_id
+        and lower(trim(a.agent_name)) = lower(trim(qa_coach_weekly_plans.agent_name))
+    )
+  );
 drop policy if exists "Admins manage all daily coach tracker rows" on public.qa_coach_daily_tracker;
 create policy "Admins manage all daily coach tracker rows" on public.qa_coach_daily_tracker
   for all to authenticated
@@ -7998,6 +8024,36 @@ pushAllLocalDataToSupabase = async function(onStatus=null) {
     return false;
   }
   return true;
+};
+
+
+/* ===== Coach weekly-plan visibility guard =====
+   Supabase RLS is the security boundary. This UI guard also scopes coach views
+   to that coach's assigned associates and weekly plans. */
+const _qaRenderCoachDistributionViewBeforeScope = renderCoachDistributionView;
+renderCoachDistributionView = function(context) {
+  const coach = context && context.coach;
+  if (!coach) return _qaRenderCoachDistributionViewBeforeScope(context);
+
+  const originalPlans = appData.teamWeeklyPlans;
+  const originalDaily = appData.teamDailyTracker;
+  const allowedNames = new Set(
+    getCoachAssignedAgentNames(coach.id).map(normalizeCoachIdentity)
+  );
+
+  try {
+    appData.teamWeeklyPlans = (originalPlans || []).filter(plan =>
+      String(plan.coachId) === String(coach.id) &&
+      allowedNames.has(normalizeCoachIdentity(plan.agentName))
+    );
+    appData.teamDailyTracker = (originalDaily || []).filter(row =>
+      String(row.coachId) === String(coach.id)
+    );
+    return _qaRenderCoachDistributionViewBeforeScope(context);
+  } finally {
+    appData.teamWeeklyPlans = originalPlans;
+    appData.teamDailyTracker = originalDaily;
+  }
 };
 
 </script>

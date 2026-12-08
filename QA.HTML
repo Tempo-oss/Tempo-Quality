@@ -10,162 +10,6 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <!-- Tailwind CSS -->
 <script src="https://cdn.tailwindcss.com">
-/* =========================================================================
-   PERFORMANCE PROFILES BY COACH + COACH WEEKLY PLAN SELF-SERVICE
-   Appended override: preserves existing profile detail rendering and data.
-   ========================================================================= */
-function ensureCoachProfileAssignments() {
-  if (!Array.isArray(appData.coachAssignments)) appData.coachAssignments = [];
-  if (!Array.isArray(appData.agentProfiles)) appData.agentProfiles = [];
-  let changed = false;
-
-  // Existing profiles with a coach assignment should also appear in the roster.
-  appData.agentProfiles.forEach(profile => {
-    if (!profile?.name || !profile?.coachId) return;
-    const exists = appData.coachAssignments.some(a =>
-      a.coachId === profile.coachId &&
-      normalizeCoachIdentity(a.agentName) === normalizeCoachIdentity(profile.name)
-    );
-    if (!exists) {
-      appData.coachAssignments.push({
-        id: 'assign-' + hashFingerprint(normalizeCoachIdentity(profile.name)),
-        coachId: profile.coachId,
-        agentId: profile.agentId || profile.id || '',
-        agentName: profile.name
-      });
-      changed = true;
-    }
-  });
-
-  // Every assigned associate gets a profile container, even before development
-  // records have been entered. Existing profile history is never overwritten.
-  appData.coachAssignments.forEach(assignment => {
-    const name = String(assignment.agentName || '').trim();
-    const coachId = String(assignment.coachId || '');
-    if (!name || !coachId) return;
-
-    let profile = appData.agentProfiles.find(p =>
-      p.coachId === coachId &&
-      normalizeCoachIdentity(p.name) === normalizeCoachIdentity(name)
-    );
-
-    if (!profile) {
-      profile = {
-        id: 'agent-profile-' + hashFingerprint(coachId + '|' + normalizeCoachIdentity(name)),
-        name,
-        coachId,
-        agentId: assignment.agentId || '',
-        coaching: [],
-        insights: [],
-        qips: [],
-        actions: []
-      };
-      appData.agentProfiles.push(profile);
-      changed = true;
-    } else if (!profile.coachId) {
-      profile.coachId = coachId;
-      changed = true;
-    }
-  });
-
-  if (changed) saveState();
-}
-
-function renderProfilesView() {
-  const root = document.getElementById('main-content');
-  if (!root) return;
-
-  ensureCoachProfileAssignments();
-
-  const role = appData.config.currentUserRole;
-  const context = role === 'Coach' ? getActiveCoachContext() : null;
-  const isAdmin = role === 'Admin';
-  const profileFilter = getTabFilter('profiles');
-
-  if (role === 'Coach' && !context?.coach) {
-    root.innerHTML = `<section class="rounded-xl border border-amber-200 bg-white p-5 space-y-2">
-      <h3 class="font-bold text-slate-900">Coach profile not linked</h3>
-      <p class="text-sm text-slate-600">Your signed-in email (${esc(qaAuthUser?.email || 'unknown')}) is not linked to a coach profile. Ask an administrator to verify your coach email.</p>
-    </section>`;
-    return;
-  }
-
-  const coaches = isAdmin
-    ? (appData.teamMembers || []).filter(m => m.role === 'Coach' || (appData.coachAssignments || []).some(a => a.coachId === m.id))
-    : context?.coach ? [context.coach] : [];
-
-  if (!coaches.length) {
-    root.innerHTML = `<section class="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">No coach profiles or assignments are available.</section>`;
-    return;
-  }
-
-  const dateFilters = `<div class="flex flex-wrap items-center gap-2">
-    <input aria-label="From date" type="date" value="${esc(profileFilter.dateStart || '')}"
-      onchange="setTabFilter('profiles','dateStart',this.value);renderProfilesView()"
-      class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/>
-    <input aria-label="To date" type="date" value="${esc(profileFilter.dateEnd || '')}"
-      onchange="setTabFilter('profiles','dateEnd',this.value);renderProfilesView()"
-      class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/>
-    <button type="button" onclick="setTabFilter('profiles','dateStart','');setTabFilter('profiles','dateEnd','');renderProfilesView()"
-      class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs">Clear dates</button>
-  </div>`;
-
-  root.innerHTML = `<div class="space-y-4">
-    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div><h3 class="font-bold text-slate-900">Individual Performance Profiles</h3>
-          <p class="text-xs text-slate-500">${isAdmin ? 'All agent profiles grouped under their assigned coach.' : 'Your assigned agents, their development history and weekly plans.'}</p>
-        </div>
-        ${dateFilters}
-      </div>
-    </section>
-    ${coaches.map(coach => {
-      const assignedNames = getCoachAssignedAgentNames(coach.id);
-      const profiles = agentProfileStore().filter(p => p.coachId === coach.id);
-      const profileNames = profiles.map(p => p.name);
-      const allNames = Array.from(new Map(
-        [...assignedNames, ...profileNames].filter(Boolean)
-          .map(n => [normalizeCoachIdentity(n), String(n)])
-      ).values());
-
-      const coachingCount = profiles.reduce((sum, p) =>
-        sum + (p.coaching || []).filter(x =>
-          String(x.type || 'Coaching').toLowerCase() !== 'sbs' &&
-          matchesDateRange(x.date, profileFilter.dateStart, profileFilter.dateEnd)
-        ).length, 0);
-      const openActions = profiles.reduce((sum, p) =>
-        sum + (p.actions || []).filter(x => x.status !== 'Completed').length, 0);
-
-      return `<section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div><h4 class="text-sm font-bold text-slate-900">${esc(coach.name)}</h4>
-            <p class="text-[11px] text-slate-500">${esc(coach.email || '')} · ${allNames.length} assigned associates</p>
-          </div>
-          <div class="flex gap-2 text-[11px]">
-            <span class="rounded-full bg-indigo-50 text-indigo-700 px-2.5 py-1 font-semibold">${coachingCount} coaching records</span>
-            <span class="rounded-full bg-rose-50 text-rose-700 px-2.5 py-1 font-semibold">${openActions} open actions</span>
-          </div>
-        </div>
-        ${renderAgentProfilesPanel(coach.id)}
-        ${!isAdmin ? renderCoachWeeklyPlanEditor(coach, allNames) : ''}
-        ${isAdmin ? `<div class="rounded-lg bg-slate-50 border border-slate-200 p-3">
-          <p class="text-xs font-semibold text-slate-700">Weekly plan overview</p>
-          <div class="mt-2 space-y-1">
-            ${(appData.teamWeeklyPlans || []).filter(p => p.coachId === coach.id)
-              .sort((a,b) => String(b.weekStart || '').localeCompare(String(a.weekStart || '')))
-              .slice(0,5).map(p => `<div class="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2 text-[11px]">
-                <span>${esc(p.agentName)} · Week of ${esc(p.weekStart)}</span>
-                <span class="font-semibold">${weeklyPlanProgress(p).pct}% · ${esc(p.updatedBy || '')}</span>
-              </div>`).join('') || '<p class="text-[11px] text-slate-400">No weekly plans submitted yet.</p>'}
-          </div>
-        </div>` : ''}
-      </section>`;
-    }).join('')}
-  </div>`;
-
-  if (window.lucide) lucide.createIcons();
-}
-
 </script>
 <script>
 if (window.tailwind) {
@@ -1213,18 +1057,67 @@ function subscribeCoachPlanningRealtime() {
     .subscribe();
 }
 
+async function loadWorkspaceMetadataFromSupabase(silent = true) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const { data, error } = await sbClient
+      .from('qa_workspace_state')
+      .select('payload, updated_at')
+      .eq('workspace_id', sbConfig.workspaceId || 'default')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data?.payload) return true;
+
+    // Cloud workspace metadata is the source of truth for roster, profiles,
+    // coach directory, KPIs and distribution. Keep locally cached large audit
+    // collections while replacing/merging the cloud-managed workspace fields.
+    const cloud = data.payload;
+    const mergedPayload = mergeRecoveryCollections(appData, cloud);
+    appData = normalizeLoadedState({
+      ...appData,
+      ...mergedPayload,
+      rawEvaluations: appData.rawEvaluations || [],
+      ataAudits: appData.ataAudits || []
+    });
+    saveState({ syncMeta: false });
+    return true;
+  } catch (err) {
+    console.warn('Could not fetch workspace metadata from Supabase:', err);
+    if (!silent) showToast('Could not load workspace data: ' + (err.message || err), 'error');
+    return false;
+  }
+}
+
 async function loadCoachPlanningFromSupabase() {
   if (!sbClient || !qaAuthUser) return false;
   try {
     const ws = sbConfig.workspaceId;
-    const [a,p,d] = await Promise.all([
+    const [c,a,p,d] = await Promise.all([
+      sbClient.from('qa_coach_profiles').select('id, coach_name, coach_email').eq('workspace_id',ws),
       sbClient.from('qa_coach_agent_assignments').select('*').eq('workspace_id',ws),
       sbClient.from('qa_coach_weekly_plans').select('*').eq('workspace_id',ws),
       sbClient.from('qa_coach_daily_tracker').select('*').eq('workspace_id',ws)
     ]);
+    if (c.error) throw c.error;
     if (a.error) throw a.error;
     if (p.error) throw p.error;
     if (d.error) throw d.error;
+
+    // Ensure every cloud coach can be resolved to a visible coach card/profile.
+    if (!Array.isArray(appData.teamMembers)) appData.teamMembers = [];
+    (c.data || []).forEach(row => {
+      const byId = appData.teamMembers.find(m => String(m.id) === String(row.id));
+      const byEmail = appData.teamMembers.find(m => normalizeCoachIdentity(m.email) === normalizeCoachIdentity(row.coach_email));
+      const member = byId || byEmail;
+      if (member) {
+        member.id = row.id;
+        member.name = row.coach_name || member.name;
+        member.email = row.coach_email || member.email;
+        member.role = 'Coach';
+      } else {
+        appData.teamMembers.push({ id: row.id, name: row.coach_name || row.id, email: row.coach_email || '', role: 'Coach', focus: 'Team Supervisor', avatarBg: 'bg-indigo-600' });
+      }
+    });
     const cloudAssignments = (a.data || []).map(x => ({
       id:x.id, coachId:x.coach_id, agentId:x.agent_id || '', agentName:x.agent_name
     }));
@@ -7326,7 +7219,28 @@ async function loadEvaluationsForComplianceFromSupabase() {
     return true;
   }catch(err){console.warn('Could not load QA evaluations for weekly compliance:',err);return false;}
 }
-async function startAuthenticatedWorkspace(){const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();const header=document.querySelector('header .flex.items-center.gap-2');if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);if(sbClient){await resolveSupabaseWorkspaceRole();if(sbConfig.autoSync){if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);else await loadEvaluationsForComplianceFromSupabase();await loadCoachPlanningFromSupabase();subscribeCoachPlanningRealtime();}if(qaIsWorkspaceAdmin){await refreshManagedAccessUsers();}}saveState({syncMeta:false});renderApp();}
+async function startAuthenticatedWorkspace(){
+  const gate=document.getElementById('qa-auth-gate');if(gate)gate.remove();
+  const header=document.querySelector('header .flex.items-center.gap-2');
+  if(header&&!document.getElementById('qa-signout-btn')){const b=document.createElement('button');b.id='qa-signout-btn';b.className='px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700';b.textContent='Sign out';b.onclick=signOutQaUser;header.appendChild(b);}
+  const idbSaved=await idbLoadState();if(idbSaved)appData=normalizeLoadedState(idbSaved);
+  if(sbClient){
+    await resolveSupabaseWorkspaceRole();
+    if(sbConfig.autoSync){
+      if(qaIsWorkspaceAdmin) await pullAllDataFromSupabase(true);
+      else {
+        // Coach/associate sessions also need the shared roster, coach directory,
+        // agent profiles and distribution payload to render their assigned data.
+        await loadWorkspaceMetadataFromSupabase(true);
+        await loadEvaluationsForComplianceFromSupabase();
+      }
+      await loadCoachPlanningFromSupabase();
+      subscribeCoachPlanningRealtime();
+    }
+    if(qaIsWorkspaceAdmin) await refreshManagedAccessUsers();
+  }
+  saveState({syncMeta:false});renderApp();
+}
 async function bootApp() {
 initSupabaseClient();
 if(!sbClient){renderAuthScreen('Cloud authentication requires a configured Supabase connection.');return;}
@@ -7341,6 +7255,451 @@ document.addEventListener('DOMContentLoaded', bootApp);
 bootApp();
 }
 window.addEventListener('load', () => { if (window.lucide) lucide.createIcons(); });
+/* =========================================================================
+   PERFORMANCE PROFILES BY COACH + COACH WEEKLY PLAN SELF-SERVICE
+   Appended override: preserves existing profile detail rendering and data.
+   ========================================================================= */
+function ensureCoachProfileAssignments() {
+  if (!Array.isArray(appData.coachAssignments)) appData.coachAssignments = [];
+  if (!Array.isArray(appData.agentProfiles)) appData.agentProfiles = [];
+  let changed = false;
+
+  // Existing profiles with a coach assignment should also appear in the roster.
+  appData.agentProfiles.forEach(profile => {
+    if (!profile?.name || !profile?.coachId) return;
+    const exists = appData.coachAssignments.some(a =>
+      a.coachId === profile.coachId &&
+      normalizeCoachIdentity(a.agentName) === normalizeCoachIdentity(profile.name)
+    );
+    if (!exists) {
+      appData.coachAssignments.push({
+        id: 'assign-' + hashFingerprint(normalizeCoachIdentity(profile.name)),
+        coachId: profile.coachId,
+        agentId: profile.agentId || profile.id || '',
+        agentName: profile.name
+      });
+      changed = true;
+    }
+  });
+
+  // Every assigned associate gets a profile container, even before development
+  // records have been entered. Existing profile history is never overwritten.
+  appData.coachAssignments.forEach(assignment => {
+    const name = String(assignment.agentName || '').trim();
+    const coachId = String(assignment.coachId || '');
+    if (!name || !coachId) return;
+
+    let profile = appData.agentProfiles.find(p =>
+      p.coachId === coachId &&
+      normalizeCoachIdentity(p.name) === normalizeCoachIdentity(name)
+    );
+
+    if (!profile) {
+      profile = {
+        id: 'agent-profile-' + hashFingerprint(coachId + '|' + normalizeCoachIdentity(name)),
+        name,
+        coachId,
+        agentId: assignment.agentId || '',
+        coaching: [],
+        insights: [],
+        qips: [],
+        actions: []
+      };
+      appData.agentProfiles.push(profile);
+      changed = true;
+    } else if (!profile.coachId) {
+      profile.coachId = coachId;
+      changed = true;
+    }
+  });
+
+  if (changed) saveState();
+}
+
+function renderProfilesView() {
+  const root = document.getElementById('main-content');
+  if (!root) return;
+
+  ensureCoachProfileAssignments();
+
+  const role = appData.config.currentUserRole;
+  const context = role === 'Coach' ? getActiveCoachContext() : null;
+  const isAdmin = role === 'Admin';
+  const profileFilter = getTabFilter('profiles');
+
+  if (role === 'Coach' && !context?.coach) {
+    root.innerHTML = `<section class="rounded-xl border border-amber-200 bg-white p-5 space-y-2">
+      <h3 class="font-bold text-slate-900">Coach profile not linked</h3>
+      <p class="text-sm text-slate-600">Your signed-in email (${esc(qaAuthUser?.email || 'unknown')}) is not linked to a coach profile. Ask an administrator to verify your coach email.</p>
+    </section>`;
+    return;
+  }
+
+  const coaches = isAdmin
+    ? (appData.teamMembers || []).filter(m => m.role === 'Coach' || (appData.coachAssignments || []).some(a => a.coachId === m.id))
+    : context?.coach ? [context.coach] : [];
+
+  if (!coaches.length) {
+    root.innerHTML = `<section class="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">No coach profiles or assignments are available.</section>`;
+    return;
+  }
+
+  const dateFilters = `<div class="flex flex-wrap items-center gap-2">
+    <input aria-label="From date" type="date" value="${esc(profileFilter.dateStart || '')}"
+      onchange="setTabFilter('profiles','dateStart',this.value);renderProfilesView()"
+      class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/>
+    <input aria-label="To date" type="date" value="${esc(profileFilter.dateEnd || '')}"
+      onchange="setTabFilter('profiles','dateEnd',this.value);renderProfilesView()"
+      class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/>
+    <button type="button" onclick="setTabFilter('profiles','dateStart','');setTabFilter('profiles','dateEnd','');renderProfilesView()"
+      class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs">Clear dates</button>
+  </div>`;
+
+  root.innerHTML = `<div class="space-y-4">
+    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div><h3 class="font-bold text-slate-900">Individual Performance Profiles</h3>
+          <p class="text-xs text-slate-500">${isAdmin ? 'All agent profiles grouped under their assigned coach.' : 'Your assigned agents, their development history and weekly plans.'}</p>
+        </div>
+        ${dateFilters}
+      </div>
+    </section>
+    ${coaches.map(coach => {
+      const assignedNames = getCoachAssignedAgentNames(coach.id);
+      const profiles = agentProfileStore().filter(p => p.coachId === coach.id);
+      const profileNames = profiles.map(p => p.name);
+      const allNames = Array.from(new Map(
+        [...assignedNames, ...profileNames].filter(Boolean)
+          .map(n => [normalizeCoachIdentity(n), String(n)])
+      ).values());
+
+      const coachingCount = profiles.reduce((sum, p) =>
+        sum + (p.coaching || []).filter(x =>
+          String(x.type || 'Coaching').toLowerCase() !== 'sbs' &&
+          matchesDateRange(x.date, profileFilter.dateStart, profileFilter.dateEnd)
+        ).length, 0);
+      const openActions = profiles.reduce((sum, p) =>
+        sum + (p.actions || []).filter(x => x.status !== 'Completed').length, 0);
+
+      return `<section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div><h4 class="text-sm font-bold text-slate-900">${esc(coach.name)}</h4>
+            <p class="text-[11px] text-slate-500">${esc(coach.email || '')} · ${allNames.length} assigned associates</p>
+          </div>
+          <div class="flex gap-2 text-[11px]">
+            <span class="rounded-full bg-indigo-50 text-indigo-700 px-2.5 py-1 font-semibold">${coachingCount} coaching records</span>
+            <span class="rounded-full bg-rose-50 text-rose-700 px-2.5 py-1 font-semibold">${openActions} open actions</span>
+          </div>
+        </div>
+        ${renderAgentProfilesPanel(coach.id)}
+        ${!isAdmin ? renderCoachWeeklyPlanEditor(coach, allNames) : ''}
+        ${isAdmin ? `<div class="rounded-lg bg-slate-50 border border-slate-200 p-3">
+          <p class="text-xs font-semibold text-slate-700">Weekly plan overview</p>
+          <div class="mt-2 space-y-1">
+            ${(appData.teamWeeklyPlans || []).filter(p => p.coachId === coach.id)
+              .sort((a,b) => String(b.weekStart || '').localeCompare(String(a.weekStart || '')))
+              .slice(0,5).map(p => `<div class="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2 text-[11px]">
+                <span>${esc(p.agentName)} · Week of ${esc(p.weekStart)}</span>
+                <span class="font-semibold">${weeklyPlanProgress(p).pct}% · ${esc(p.updatedBy || '')}</span>
+              </div>`).join('') || '<p class="text-[11px] text-slate-400">No weekly plans submitted yet.</p>'}
+          </div>
+        </div>` : ''}
+      </section>`;
+    }).join('')}
+  </div>`;
+
+  if (window.lucide) lucide.createIcons();
+}
+
+/* =========================================================================
+   DISTRIBUTION IMPORT: SUPERVISOR-BASED COACH ASSIGNMENTS
+   - Supervisor is the coach/owner for Performance Profiles and weekly plans.
+   - QA is retained separately as the QA owner on each roster row.
+   - Existing coach login emails are never guessed or overwritten.
+   ========================================================================= */
+function ensureSupervisorCoach(supervisorName) {
+  const name = String(supervisorName || '').trim();
+  if (!name) return null;
+  let coach = (appData.teamMembers || []).find(m =>
+    normalizeCoachIdentity(m.name) === normalizeCoachIdentity(name)
+  );
+  if (!coach) {
+    if (!Array.isArray(appData.teamMembers)) appData.teamMembers = [];
+    coach = {
+      id: 'supervisor-' + hashFingerprint(normalizeCoachIdentity(name)),
+      name,
+      role: 'Coach',
+      focus: 'Team Supervisor',
+      email: '',
+      avatarBg: 'bg-indigo-600'
+    };
+    appData.teamMembers.push(coach);
+  } else if (!coach.role || coach.role !== 'Coach') {
+    coach.role = 'Coach';
+  }
+  return coach;
+}
+
+async function ensureCoachAssignmentsFromRoster() {
+  if (!Array.isArray(appData.coachAssignments)) appData.coachAssignments = [];
+  let changed = false;
+  (appData.teamRoster || []).forEach(r => {
+    const agentName = String(r.agentName || '').trim();
+    const supervisor = String(r.supervisor || '').trim();
+    if (!agentName || !supervisor) return;
+    const coach = ensureSupervisorCoach(supervisor);
+    if (!coach) return;
+    const key = normalizeCoachIdentity(agentName);
+    const existing = appData.coachAssignments.find(a => normalizeCoachIdentity(a.agentName) === key);
+    if (!existing) {
+      appData.coachAssignments.push({
+        id: 'assign-' + hashFingerprint(key),
+        coachId: coach.id,
+        agentId: r.id || '',
+        agentName
+      });
+      changed = true;
+    } else if (existing.coachId !== coach.id || existing.agentName !== agentName) {
+      existing.coachId = coach.id;
+      existing.agentId = r.id || existing.agentId || '';
+      existing.agentName = agentName;
+      changed = true;
+    }
+    // Keep existing development records and weekly plans attached to the supervisor.
+    (appData.teamWeeklyPlans || []).forEach(plan => {
+      if (normalizeCoachIdentity(plan.agentName) === key && plan.coachId !== coach.id) {
+        plan.coachId = coach.id;
+        plan.coachName = coach.name;
+        plan.updatedAt = new Date().toISOString();
+        changed = true;
+      }
+    });
+    (appData.agentProfiles || []).forEach(profile => {
+      if (normalizeCoachIdentity(profile.name) === key && profile.coachId !== coach.id) {
+        profile.coachId = coach.id;
+        changed = true;
+      }
+    });
+  });
+  if (changed) saveState();
+  if (typeof ensureCoachProfileAssignments === 'function') ensureCoachProfileAssignments();
+  return changed;
+}
+
+// Re-run assignment mapping after each successful roster import, then sync the roster-derived assignments.
+async function previewTeamRosterRows(rawRows) {
+  const result = mapTeamRosterRows(rawRows);
+  window._teamRosterPreview = result.records;
+  window._teamRosterPreviewErrors = result.errors;
+  if (!result.records.length) {
+    renderTeamDistribution();
+    showToast(result.errors[0] || 'No valid roster rows found.', 'warning');
+    return;
+  }
+  const incoming = result.records;
+  const rosterMap = new Map((appData.teamRoster || []).map(r => [normalizeCoachIdentity(r.agentName), r]));
+  incoming.forEach(r => rosterMap.set(normalizeCoachIdentity(r.agentName), r));
+  appData.teamRoster = Array.from(rosterMap.values());
+  const importedCount = incoming.length;
+  window._teamRosterPreview = [];
+  window._teamRosterPreviewErrors = result.errors;
+  await ensureCoachAssignmentsFromRoster();
+  saveState();
+  const cloudSynced = await syncCoachPlanningImmediately();
+  renderTeamDistribution();
+  const extra = result.errors.length ? ` ${result.errors.length} row(s) were skipped.` : '';
+  showToast(`${importedCount} distribution rows imported. Supervisor-based coach assignments applied${cloudSynced ? ' and synced' : ' locally'}.${extra}`, cloudSynced ? 'success' : 'warning');
+}
+
+// Keep the distribution editor explicit about the two different ownership columns.
+const _originalRenderTeamDistributionForSupervisorImport = renderTeamDistribution;
+renderTeamDistribution = function() {
+  const coachContext = getActiveCoachContext();
+  if (!coachContext) ensureCoachAssignmentsFromRoster();
+  _originalRenderTeamDistributionForSupervisorImport();
+};
+
+
+
+/* Existing Supabase data: explicit read/refresh path (no schema creation). */
+async function refreshExistingSupabaseData() {
+  if (!sbClient || !qaAuthUser) {
+    showToast('Please sign in to the connected Supabase workspace first.', 'warning');
+    return false;
+  }
+  const btn = document.getElementById('qa-refresh-cloud-data');
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading from Supabase…'; }
+  try {
+    await resolveSupabaseWorkspaceRole();
+    let ok = true;
+    if (qaIsWorkspaceAdmin) ok = await pullAllDataFromSupabase(true);
+    else {
+      ok = await loadWorkspaceMetadataFromSupabase(false);
+      await loadEvaluationsForComplianceFromSupabase();
+    }
+    const planningOk = await loadCoachPlanningFromSupabase();
+    if (!ok || !planningOk) throw new Error(sbStatus.error || 'One or more existing Supabase tables could not be read. Check table permissions (RLS).');
+    saveState({syncMeta:false});
+    renderApp();
+    showToast('Existing Supabase workspace data loaded successfully.', 'success');
+    return true;
+  } catch (err) {
+    showToast('Supabase read failed: ' + (err.message || err), 'error');
+    return false;
+  } finally {
+    const current = document.getElementById('qa-refresh-cloud-data');
+    if (current) { current.disabled = false; current.textContent = 'Refresh from Supabase'; }
+  }
+}
+
+function addCloudRefreshControl() {
+  const root = document.getElementById('main-content');
+  if (!root || document.getElementById('qa-refresh-cloud-data')) return;
+  const control = document.createElement('div');
+  control.className = 'flex justify-end mb-2';
+  control.innerHTML = '<button id="qa-refresh-cloud-data" type="button" onclick="refreshExistingSupabaseData()" class="rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">Refresh from Supabase</button>';
+  root.prepend(control);
+}
+const _renderProfilesViewCloudRead = renderProfilesView;
+renderProfilesView = function() { _renderProfilesViewCloudRead(); addCloudRefreshControl(); };
+const _renderTeamDistributionCloudRead = renderTeamDistribution;
+renderTeamDistribution = function() { _renderTeamDistributionCloudRead(); addCloudRefreshControl(); };
+
+
+/* Existing Supabase tables are the source of truth for coach ownership.
+   Read qa_coach_profiles + qa_coach_agent_assignments and attach the already
+   stored workspace agentProfiles to the matching coach without recreating them. */
+async function loadCoachPlanningFromSupabase() {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws = sbConfig.workspaceId || 'default';
+    const [coachResult, assignmentResult, planResult, dailyResult] = await Promise.all([
+      sbClient.from('qa_coach_profiles').select('*').eq('workspace_id', ws),
+      sbClient.from('qa_coach_agent_assignments').select('*').eq('workspace_id', ws),
+      sbClient.from('qa_coach_weekly_plans').select('*').eq('workspace_id', ws),
+      sbClient.from('qa_coach_daily_tracker').select('*').eq('workspace_id', ws)
+    ]);
+    for (const result of [coachResult, assignmentResult, planResult, dailyResult]) {
+      if (result.error) throw result.error;
+    }
+
+    if (!Array.isArray(appData.teamMembers)) appData.teamMembers = [];
+    const coachRows = coachResult.data || [];
+    coachRows.forEach(row => {
+      const coachId = String(row.id || '');
+      if (!coachId) return;
+      let member = appData.teamMembers.find(m => String(m.id) === coachId) ||
+        appData.teamMembers.find(m => normalizeCoachIdentity(m.email) === normalizeCoachIdentity(row.coach_email));
+      if (!member) {
+        member = { id: coachId, name: row.coach_name || coachId, email: row.coach_email || '', role: 'Coach', focus: 'Team Supervisor' };
+        appData.teamMembers.push(member);
+      } else {
+        member.id = coachId;
+        member.name = row.coach_name || member.name || coachId;
+        member.email = row.coach_email || member.email || '';
+        member.role = 'Coach';
+      }
+    });
+
+    // Treat the assignment table as authoritative. Do not merge stale local
+    // assignments back in, because that can leave an associate under two coaches.
+    const cloudAssignments = (assignmentResult.data || []).map(row => ({
+      id: String(row.id || ''),
+      coachId: String(row.coach_id || ''),
+      agentId: String(row.agent_id || ''),
+      agentName: String(row.agent_name || '').trim(),
+      supervisorName: String(row.supervisor_name || ''),
+      lob: String(row.lob || ''),
+      channel: String(row.channel || ''),
+      qaOwner: String(row.qa_owner || '')
+    })).filter(row => row.coachId && row.agentName);
+    appData.coachAssignments = cloudAssignments;
+
+    // Attach each existing performance profile to the coach assigned in Supabase.
+    // Match on stable agent_id first, then normalized agent name as a fallback.
+    if (!Array.isArray(appData.agentProfiles)) appData.agentProfiles = [];
+    const byAgentId = new Map();
+    const byAgentName = new Map();
+    cloudAssignments.forEach(a => {
+      if (a.agentId) byAgentId.set(String(a.agentId), a);
+      byAgentName.set(normalizeCoachIdentity(a.agentName), a);
+    });
+    appData.agentProfiles.forEach(profile => {
+      const profileIds = [profile.agentId, profile.agent_id, profile.id].filter(Boolean).map(String);
+      let assignment = null;
+      for (const id of profileIds) {
+        if (byAgentId.has(id)) { assignment = byAgentId.get(id); break; }
+      }
+      const profileName = profile.name || profile.agentName || profile.agent_name || '';
+      if (!assignment && profileName) assignment = byAgentName.get(normalizeCoachIdentity(profileName));
+      if (assignment) {
+        profile.coachId = assignment.coachId;
+        profile.agentId = assignment.agentId || profile.agentId || '';
+        profile.name = profileName || assignment.agentName;
+      }
+    });
+
+    const coachName = id => (appData.teamMembers || []).find(m => String(m.id) === String(id))?.name || String(id || '');
+    appData.teamWeeklyPlans = (planResult.data || []).map(row => ({
+      id: row.id, coachId: String(row.coach_id || ''), coachName: coachName(row.coach_id),
+      agentName: row.agent_name || '', weekStart: row.week_start, weekEnd: row.week_end,
+      remotePlanned: Number(row.remote_planned || 0), remoteCompleted: Number(row.remote_completed || 0),
+      sbsPlanned: Number(row.sbs_planned || 0), sbsCompleted: Number(row.sbs_completed || 0),
+      coachingPlanned: Number(row.coaching_planned || 0), coachingCompleted: Number(row.coaching_completed || 0),
+      remoteProgress: Number(row.remote_progress || 0), sbsProgress: Number(row.sbs_progress || 0),
+      coachingProgress: Number(row.coaching_progress || 0), updatedBy: row.updated_by || '',
+      notes: row.notes || '', createdAt: row.created_at, updatedAt: row.updated_at
+    }));
+    appData.teamDailyTracker = (dailyResult.data || []).map(row => ({
+      id: row.id, coachId: String(row.coach_id || ''), coachName: row.coach_name || coachName(row.coach_id),
+      date: row.entry_date, activityType: row.activity_type || 'Remote Audit',
+      plannedCount: Number(row.planned_count || 0), completedCount: Number(row.completed_count || 0),
+      updatedBy: row.updated_by || '', notes: row.notes || '', createdAt: row.created_at, updatedAt: row.updated_at
+    }));
+
+    // Create only empty display containers for assigned associates that have no
+    // profile row yet; never overwrite existing development history.
+    if (typeof ensureCoachProfileAssignments === 'function') ensureCoachProfileAssignments();
+    saveState({ syncMeta: false });
+    return true;
+  } catch (err) {
+    console.warn('Could not fetch existing coach/profile data from Supabase:', err);
+    sbStatus.error = err.message || 'Could not fetch coach/profile data';
+    return false;
+  }
+}
+
+async function refreshExistingSupabaseData() {
+  if (!sbClient || !qaAuthUser) {
+    showToast('Please sign in to the connected Supabase workspace first.', 'warning');
+    return false;
+  }
+  const button = document.getElementById('qa-refresh-cloud-data');
+  if (button) { button.disabled = true; button.textContent = 'Loading from Supabase…'; }
+  try {
+    await resolveSupabaseWorkspaceRole();
+    let loaded;
+    if (qaIsWorkspaceAdmin) loaded = await pullAllDataFromSupabase(true);
+    else {
+      loaded = await loadWorkspaceMetadataFromSupabase(false);
+      await loadEvaluationsForComplianceFromSupabase();
+    }
+    if (!loaded) throw new Error(sbStatus.error || 'Could not load workspace data.');
+    const planningLoaded = await loadCoachPlanningFromSupabase();
+    if (!planningLoaded) throw new Error(sbStatus.error || 'Could not read coach assignments and profiles. Check Supabase RLS policies.');
+    saveState({ syncMeta: false });
+    renderApp();
+    showToast('Loaded existing Supabase assignments and performance profiles.', 'success');
+    return true;
+  } catch (error) {
+    showToast('Supabase read failed: ' + (error.message || error), 'error');
+    return false;
+  } finally {
+    const current = document.getElementById('qa-refresh-cloud-data');
+    if (current) { current.disabled = false; current.textContent = 'Refresh from Supabase'; }
+  }
+}
+
 </script>
 </body>
 </html>

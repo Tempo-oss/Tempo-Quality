@@ -8156,7 +8156,317 @@ renderTeamDistribution = function() {
   }
 };
 
+
+
+/* =========================================================================
+   ASSOCIATE MANAGEMENT — directory, coach ownership and independent visibility
+   Existing profile payloads/history are never rewritten by directory import.
+   ========================================================================= */
+function qaAssociateKey(value) {
+  const v = String(value || '').trim();
+  return v ? 'associate-' + hashFingerprint(normalizeCoachIdentity(v)) : '';
+}
+function qaAssociateDirectory() {
+  if (!Array.isArray(appData.associates)) appData.associates = [];
+  return appData.associates;
+}
+function qaFindAssociate(name, agentId='') {
+  const rows = qaAssociateDirectory();
+  if (agentId) {
+    const hit = rows.find(x => String(x.agentId || '') === String(agentId));
+    if (hit) return hit;
+  }
+  const key = normalizeCoachIdentity(name);
+  return rows.find(x => normalizeCoachIdentity(x.name) === key) || null;
+}
+function qaImportExistingAssociates() {
+  const rows = qaAssociateDirectory();
+  const sources = [];
+  (appData.agentProfiles || []).forEach(p => {
+    const name = String(p.name || p.agentName || p.agent_name || '').trim();
+    if (name) sources.push({name, agentId:String(p.agentId || p.agent_id || p.id || ''), coachId:String(p.coachId || p.coach_id || ''), profileId:String(p.id || ''), source:'profile'});
+  });
+  (appData.teamRoster || []).forEach(r => {
+    const name = String(r.agentName || r.agent_name || r.name || '').trim();
+    if (!name) return;
+    let coachId = '';
+    const supervisor = String(r.supervisor || '').trim();
+    if (supervisor) {
+      const coach = (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.name) === normalizeCoachIdentity(supervisor));
+      if (coach) coachId = String(coach.id);
+    }
+    const assignment = (appData.coachAssignments || []).find(a => normalizeCoachIdentity(a.agentName) === normalizeCoachIdentity(name));
+    const status=normalizeCoachIdentity(r.status||'');
+    const isActive=!['inactive','terminated','disabled','left','offboarded'].includes(status);
+    sources.push({name, agentId:String(r.id || r.agentId || ''), coachId:coachId || String(assignment?.coachId || ''), isActive, source:'roster'});
+  });
+  let changed = false;
+  sources.forEach(src => {
+    let row = qaFindAssociate(src.name, src.agentId);
+    if (!row) {
+      row = {id:src.agentId ? qaAssociateKey(src.agentId) : qaAssociateKey(src.name), agentId:src.agentId, name:src.name, coachId:src.coachId || '', isActive:true, showInTeamDistribution:true, showInPerformanceProfiles:true, isActive:src.isActive!==false, source:src.source, createdAt:new Date().toISOString()};
+      rows.push(row); changed = true;
+    } else {
+      if (!row.agentId && src.agentId) { row.agentId=src.agentId; changed=true; }
+      if (!row.coachId && src.coachId) { row.coachId=src.coachId; changed=true; }
+      if (!row.name && src.name) { row.name=src.name; changed=true; }
+      if (!row.source) { row.source=src.source; changed=true; }
+    }
+    if (src.profileId && !row.profileId) { row.profileId=src.profileId; changed=true; }
+  });
+  // Build only missing profile containers for coach-assigned associates; never replace existing history.
+  rows.filter(a=>a.coachId && a.name).forEach(a=>{
+    const key=normalizeCoachIdentity(a.name);
+    const hasAssignment=(appData.coachAssignments||[]).some(x=>String(x.coachId)===String(a.coachId) && normalizeCoachIdentity(x.agentName)===key);
+    if(!hasAssignment){ appData.coachAssignments.push({id:'assign-'+hashFingerprint(key),coachId:String(a.coachId),agentId:a.agentId||'',agentName:a.name}); changed=true; }
+    const hasProfile=(appData.agentProfiles||[]).some(p=>normalizeCoachIdentity(p.name||p.agentName||p.agent_name)===key);
+    if(!hasProfile && a.showInPerformanceProfiles!==false){ appData.agentProfiles.push({id:'agent-profile-'+hashFingerprint(String(a.coachId)+'|'+key),name:a.name,coachId:String(a.coachId),agentId:a.agentId||'',coaching:[],insights:[],qips:[],actions:[]}); changed=true; }
+  });
+  return changed;
+}
+function qaAssociateCoachName(id) {
+  return (appData.teamMembers || []).find(m => String(m.id) === String(id))?.name || 'Unassigned';
+}
+async function qaSyncAssociates(silent=true) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws=sbConfig.workspaceId || 'default';
+    const rows=qaAssociateDirectory().map(a => ({
+      id:String(a.id), workspace_id:ws, agent_id:String(a.agentId || ''), associate_name:String(a.name || ''),
+      coach_id:String(a.coachId || ''), is_active:a.isActive !== false,
+      show_in_team_distribution:a.showInTeamDistribution !== false,
+      show_in_performance_profiles:a.showInPerformanceProfiles !== false,
+      source:String(a.source || 'manual'), payload:a, updated_at:new Date().toISOString()
+    }));
+    if (rows.length) {
+      const {error}=await sbClient.from('qa_associates').upsert(rows,{onConflict:'workspace_id,id'});
+      if (error) throw error;
+    }
+    return true;
+  } catch(e) {
+    console.warn('Associate directory sync failed:',e);
+    if (!silent) showToast('Associate directory sync failed: '+(e.message||e),'warning');
+    return false;
+  }
+}
+async function qaLoadAssociates(silent=true) {
+  if (!sbClient || !qaAuthUser) return false;
+  try {
+    const ws=sbConfig.workspaceId || 'default';
+    const {data,error}=await sbClient.from('qa_associates').select('id,agent_id,associate_name,coach_id,is_active,show_in_team_distribution,show_in_performance_profiles,source,payload,updated_at').eq('workspace_id',ws);
+    if (error) throw error;
+    const local=qaAssociateDirectory();
+    const map=new Map(local.map(a=>[String(a.id),a]));
+    (data||[]).forEach(r=>{
+      const old=map.get(String(r.id)) || {};
+      map.set(String(r.id),{...old,...(r.payload||{}),id:String(r.id),agentId:r.agent_id || old.agentId || '',name:r.associate_name || old.name || '',coachId:r.coach_id || '',isActive:r.is_active !== false,showInTeamDistribution:r.show_in_team_distribution !== false,showInPerformanceProfiles:r.show_in_performance_profiles !== false,source:r.source || old.source || 'import'});
+    });
+    appData.associates=[...map.values()];
+    return true;
+  } catch(e) {
+    console.warn('Associate directory load failed:',e);
+    if (!silent) showToast('Could not load associate directory: '+(e.message||e),'warning');
+    return false;
+  }
+}
+function qaSaveAssociateField(id, field, value) {
+  if (appData.config.currentUserRole !== 'Admin' || !qaIsWorkspaceAdmin) return showToast('Only workspace admins can change associate access.','error');
+  const row=qaAssociateDirectory().find(a=>String(a.id)===String(id));
+  if (!row) return;
+  const previousCoachId=String(row.coachId||'');
+  row[field]=value;
+  row.updatedAt=new Date().toISOString();
+  if(field==='coachId') {
+    const nextCoachId=String(value||'');
+    const nameKey=normalizeCoachIdentity(row.name);
+    appData.coachAssignments=(appData.coachAssignments||[]).filter(a=>normalizeCoachIdentity(a.agentName)!==nameKey);
+    if(nextCoachId) appData.coachAssignments.push({id:'assign-'+hashFingerprint(nameKey),coachId:nextCoachId,agentId:row.agentId||'',agentName:row.name});
+    (appData.agentProfiles||[]).filter(p=>normalizeCoachIdentity(p.name||p.agentName||p.agent_name)===nameKey).forEach(p=>{p.coachId=nextCoachId;});
+    (appData.teamWeeklyPlans||[]).filter(p=>normalizeCoachIdentity(p.agentName)===nameKey).forEach(p=>{p.coachId=nextCoachId; p.updatedAt=new Date().toISOString();});
+    (appData.teamRoster||[]).filter(r=>normalizeCoachIdentity(r.agentName||r.agent_name||r.name)===nameKey).forEach(r=>{r.supervisor=nextCoachId?qaAssociateCoachName(nextCoachId):'';});
+    if(nextCoachId && !(appData.agentProfiles||[]).some(p=>normalizeCoachIdentity(p.name||p.agentName||p.agent_name)===nameKey)) {
+      appData.agentProfiles.push({id:'agent-profile-'+hashFingerprint(nextCoachId+'|'+nameKey),name:row.name,coachId:nextCoachId,agentId:row.agentId||'',coaching:[],insights:[],qips:[],actions:[]});
+    }
+  }
+  saveState();
+  qaSyncAssociates(false).then(ok=>{ if(ok) showToast('Associate settings saved and synced.','success'); });
+  renderAssociateManagement();
+}
+function qaAddAssociate() {
+  if (appData.config.currentUserRole !== 'Admin' || !qaIsWorkspaceAdmin) return;
+  const name=prompt('Enter the associate full name:');
+  if (!name || !name.trim()) return;
+  const clean=name.trim();
+  if (qaFindAssociate(clean)) return showToast('This associate already exists.','warning');
+  const row={id:qaAssociateKey(clean),agentId:'',name:clean,coachId:'',isActive:true,showInTeamDistribution:true,showInPerformanceProfiles:true,source:'manual',createdAt:new Date().toISOString()};
+  qaAssociateDirectory().push(row);
+  saveState();
+  qaSyncAssociates(false).then(ok=>showToast(ok?'Associate added and synced.':'Associate added locally; Supabase sync needs attention.',ok?'success':'warning'));
+  renderAssociateManagement();
+}
+function renderAssociateManagement() {
+  const root=document.getElementById('main-content'); if(!root) return;
+  if (appData.config.currentUserRole !== 'Admin' || !qaIsWorkspaceAdmin) {
+    root.innerHTML='<section class="rounded-xl border border-rose-200 bg-white p-5 text-sm text-rose-700">Admin access is required.</section>'; return;
+  }
+  qaImportExistingAssociates();
+  const rows=qaAssociateDirectory().slice().sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+  const coaches=(appData.teamMembers||[]).filter(m=>m.role==='Coach');
+  root.innerHTML=`<div class="space-y-4">
+    <section class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-base font-bold text-slate-900">Associate Management</h2><p class="text-xs text-slate-500 mt-1">Manage associate ownership, status, and independent access to Team Distribution and Performance Profiles.</p></div><button onclick="qaAddAssociate()" class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white">+ Add associate</button></div>
+      <div class="mt-3 grid grid-cols-2 md:grid-cols-4 gap-2"><div class="rounded-lg bg-slate-50 p-3"><p class="text-[10px] text-slate-500">Total</p><p class="text-xl font-bold">${rows.length}</p></div><div class="rounded-lg bg-slate-50 p-3"><p class="text-[10px] text-slate-500">Active</p><p class="text-xl font-bold">${rows.filter(a=>a.isActive!==false).length}</p></div><div class="rounded-lg bg-slate-50 p-3"><p class="text-[10px] text-slate-500">Inactive</p><p class="text-xl font-bold">${rows.filter(a=>a.isActive===false).length}</p></div><div class="rounded-lg bg-slate-50 p-3"><p class="text-[10px] text-slate-500">Unassigned</p><p class="text-xl font-bold">${rows.filter(a=>!a.coachId).length}</p></div></div>
+    </section>
+    <section class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden"><div class="overflow-x-auto"><table class="min-w-full text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="px-3 py-3 text-left">Associate</th><th class="px-3 py-3 text-left">Assigned coach</th><th class="px-3 py-3 text-center">Status</th><th class="px-3 py-3 text-center">Team Distribution</th><th class="px-3 py-3 text-center">Performance Profiles</th></tr></thead><tbody>
+    ${rows.map(a=>`<tr class="border-t border-slate-100"><td class="px-3 py-3"><div class="font-semibold text-slate-800">${esc(a.name)}</div><div class="text-[10px] text-slate-400">${esc(a.agentId||a.source||'Manual')}</div></td><td class="px-3 py-3"><select class="rounded-md border border-slate-200 bg-white px-2 py-1.5" onchange="qaSaveAssociateField('${esc(a.id)}','coachId',this.value)"><option value="">Unassigned</option>${coaches.map(c=>`<option value="${esc(c.id)}" ${String(a.coachId)===String(c.id)?'selected':''}>${esc(c.name)}</option>`).join('')}</select></td><td class="px-3 py-3 text-center"><label class="inline-flex items-center gap-1.5"><input type="checkbox" ${a.isActive!==false?'checked':''} onchange="qaSaveAssociateField('${esc(a.id)}','isActive',this.checked)"><span>${a.isActive!==false?'Active':'Inactive'}</span></label></td><td class="px-3 py-3 text-center"><input aria-label="Team Distribution visibility" type="checkbox" ${a.showInTeamDistribution!==false?'checked':''} onchange="qaSaveAssociateField('${esc(a.id)}','showInTeamDistribution',this.checked)"></td><td class="px-3 py-3 text-center"><input aria-label="Performance Profiles visibility" type="checkbox" ${a.showInPerformanceProfiles!==false?'checked':''} onchange="qaSaveAssociateField('${esc(a.id)}','showInPerformanceProfiles',this.checked)"></td></tr>`).join('')||'<tr><td colspan="5" class="px-3 py-8 text-center text-slate-400">No associates found. Import a roster or add an associate.</td></tr>'}
+    </tbody></table></div></section>
+    <p class="text-[11px] text-slate-500">Existing profile history is retained. Deactivating or hiding an associate changes visibility only; it does not delete evaluations, coaching records, QIPs, actions, or weekly plans.</p>
+  </div>`;
+}
+
+// Admin-only navigation entry and route.
+const _qaAssociateRenderSidebar = renderSidebar;
+renderSidebar = function() {
+  _qaAssociateRenderSidebar();
+  if (appData.config.currentUserRole !== 'Admin') return;
+  const nav=document.getElementById('sidebar-nav'); if(!nav || nav.querySelector('[data-nav-associate-management]')) return;
+  nav.insertAdjacentHTML('beforeend',`<p class="nav-group px-3 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">Administration</p><button data-nav-associate-management onclick="navigateTo('associate-management')" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors text-left ${uiState.activeNav==='associate-management'?'bg-indigo-600 text-white shadow-sm':'text-slate-300 hover:bg-slate-800 hover:text-white'}"><span class="flex items-center gap-2.5"><i data-lucide="users" class="w-4 h-4"></i><span class="nav-label">Associate Management</span></span></button>`);
+  if(window.lucide) lucide.createIcons();
+};
+const _qaAssociateNavigate = navigateTo;
+navigateTo = function(navId) {
+  if(navId==='associate-management' && (appData.config.currentUserRole!=='Admin' || !qaIsWorkspaceAdmin)) return showToast('Only workspace admins can access Associate Management.','error');
+  if(navId==='associate-management') { uiState.activeNav='associate-management'; toggleMobileSidebar(false); renderApp(); return; }
+  return _qaAssociateNavigate(navId);
+};
+const _qaAssociateRenderApp = renderApp;
+renderApp = function() {
+  const isAssociate=uiState.activeNav==='associate-management';
+  if(isAssociate) uiState.activeNav='overview';
+  _qaAssociateRenderApp();
+  if(isAssociate) { uiState.activeNav='associate-management'; const t=document.getElementById('page-title'); if(t)t.textContent='Associate Management'; const b=document.querySelector('[data-nav-associate-management]'); if(b)b.className='w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition-colors text-left bg-indigo-600 text-white shadow-sm'; renderAssociateManagement(); }
+};
+
+// Directory flags are the visibility authority for both coach-facing sections.
+const _qaGetProfileAssignedAgentProfiles = getProfileAssignedAgentProfiles;
+getProfileAssignedAgentProfiles = function(coachId) {
+  const hasDirectory=qaAssociateDirectory().length>0;
+  const allowed=hasDirectory ? new Set(qaAssociateDirectory().filter(a=>a.isActive!==false && a.showInTeamDistribution!==false && String(a.coachId||'')===String(coachId||'')).map(a=>normalizeCoachIdentity(a.name))) : null;
+  return _qaGetProfileAssignedAgentProfiles(coachId).filter(p=>!allowed || allowed.has(normalizeCoachIdentity(p.name||p.agentName||p.agent_name)));
+};
+const _qaRenderProfilesWithAssociateVisibility = renderProfilesView;
+renderProfilesView = function() {
+  qaImportExistingAssociates();
+  if(appData.config.currentUserRole==='Coach') {
+    const coach=getActiveCoachContext()?.coach;
+    const allowed=new Set(qaAssociateDirectory().filter(a=>a.isActive!==false && a.showInPerformanceProfiles!==false && String(a.coachId||'')===String(coach?.id||'')).map(a=>normalizeCoachIdentity(a.name)));
+    const original=appData.agentProfiles;
+    appData.agentProfiles=(original||[]).filter(p=>allowed.has(normalizeCoachIdentity(p.name||p.agentName||p.agent_name)));
+    try { return _qaRenderProfilesWithAssociateVisibility(); } finally { appData.agentProfiles=original; }
+  }
+  return _qaRenderProfilesWithAssociateVisibility();
+};
+const _qaRenderTeamWithAssociateVisibility = renderTeamDistribution;
+renderTeamDistribution = function() {
+  qaImportExistingAssociates();
+  if(appData.config.currentUserRole==='Coach') {
+    const coach=getActiveCoachContext()?.coach;
+    const allowed=new Set(qaAssociateDirectory().filter(a=>a.isActive!==false && a.showInTeamDistribution!==false && String(a.coachId||'')===String(coach?.id||'')).map(a=>normalizeCoachIdentity(a.name)));
+    const original=appData.agentProfiles;
+    appData.agentProfiles=(original||[]).filter(p=>allowed.has(normalizeCoachIdentity(p.name||p.agentName||p.agent_name)));
+    try { return _qaRenderTeamWithAssociateVisibility(); } finally { appData.agentProfiles=original; }
+  }
+  return _qaRenderTeamWithAssociateVisibility();
+};
+
+// Import legacy records once per session, then keep directory + profile history in Supabase.
+const _qaStartWorkspaceWithAssociates = startAuthenticatedWorkspace;
+startAuthenticatedWorkspace = async function() {
+  await _qaStartWorkspaceWithAssociates();
+  if(!sbClient || !qaAuthUser) return;
+  if(qaIsWorkspaceAdmin) {
+    await qaLoadAssociates(true);
+    const imported=qaImportExistingAssociates();
+    if(imported) { saveState(); await qaSyncAssociates(true); }
+  } else {
+    await qaLoadAssociates(true);
+  }
+};
+const _qaSaveStateWithAssociates = saveState;
+saveState = function(options={syncMeta:true}) {
+  _qaSaveStateWithAssociates(options);
+  if(options.syncMeta!==false && sbClient && qaAuthUser && sbConfig.autoSync && qaIsWorkspaceAdmin) {
+    clearTimeout(window._qaAssociateSyncTimer);
+    window._qaAssociateSyncTimer=setTimeout(()=>qaSyncAssociates(true),1100);
+  }
+};
+
+
+
+// Coach metadata is fetched through a server-filtered RPC, never the shared JSON row.
+const _qaLoadWorkspaceMetadataLegacy = loadWorkspaceMetadataFromSupabase;
+loadWorkspaceMetadataFromSupabase = async function(silent=true) {
+  if(!sbClient || !qaAuthUser) return false;
+  if(qaIsWorkspaceAdmin) {
+    const ok=await _qaLoadWorkspaceMetadataLegacy(silent);
+    if(ok) await loadAgentProfilesFromSupabase(silent);
+    return ok;
+  }
+  try {
+    const ws=sbConfig.workspaceId || 'default';
+    const signedInRole=appData.config.currentUserRole;
+    const {data,error}=await sbClient.rpc('qa_get_coach_workspace_metadata',{p_workspace_id:ws});
+    if(error) throw error;
+    const cloud=data || {};
+    // Do not retain admin-cached collections in a coach browser session.
+    appData.agentProfiles=[];
+    appData.associates=[];
+    appData.teamRoster=Array.isArray(cloud.teamRoster)?cloud.teamRoster:[];
+    appData.coachAssignments=Array.isArray(cloud.coachAssignments)?cloud.coachAssignments:[];
+    appData.teamWeeklyPlans=Array.isArray(cloud.teamWeeklyPlans)?cloud.teamWeeklyPlans:[];
+    appData.teamDailyTracker=Array.isArray(cloud.teamDailyTracker)?cloud.teamDailyTracker:[];
+    appData.associateSchedule=Array.isArray(cloud.associateSchedule)?cloud.associateSchedule:[];
+    appData.associateScheduleDates=Array.isArray(cloud.associateScheduleDates)?cloud.associateScheduleDates:[];
+    const merged=mergeRecoveryCollections(appData,cloud);
+    appData=normalizeLoadedState({...appData,...merged,agentProfiles:[],teamRoster:appData.teamRoster,coachAssignments:appData.coachAssignments,teamWeeklyPlans:appData.teamWeeklyPlans,teamDailyTracker:appData.teamDailyTracker,associateSchedule:appData.associateSchedule,associateScheduleDates:appData.associateScheduleDates,rawEvaluations:appData.rawEvaluations||[],ataAudits:appData.ataAudits||[]});
+    appData.config.currentUserRole=signedInRole;
+    await loadAgentProfilesFromSupabase(silent);
+    await qaLoadAssociates(silent);
+    saveState({syncMeta:false});
+    return true;
+  } catch(e) {
+    console.warn('Secure coach metadata load failed:',e);
+    if(!silent) showToast('Could not load your assigned workspace data: '+(e.message||e),'error');
+    return false;
+  }
+};
+// Coaches must never write the shared workspace JSON document.
+const _qaPushWorkspaceMetadataLegacy = pushWorkspaceMetadataToSupabase;
+pushWorkspaceMetadataToSupabase = async function(silent=true) {
+  if(!qaIsWorkspaceAdmin) return true;
+  return _qaPushWorkspaceMetadataLegacy(silent);
+};
+// Coach profile view uses its own independent visibility flag (not Team Distribution's flag).
+const _qaGetCoachAssignedNamesForProfiles = getCoachAssignedAgentNames;
+getCoachAssignedAgentNames = function(coachId) {
+  if(appData.config.currentUserRole==='Coach') {
+    return qaAssociateDirectory().filter(a=>a.isActive!==false && a.showInPerformanceProfiles!==false && String(a.coachId||'')===String(coachId||'')).map(a=>a.name);
+  }
+  return _qaGetCoachAssignedNamesForProfiles(coachId);
+};
+
+
+// Keep Team Distribution visibility separate from Performance Profile visibility.
+const _qaRenderTeamDistributionStrictFlag = renderTeamDistribution;
+renderTeamDistribution = function() {
+  const oldNames=getCoachAssignedAgentNames;
+  getCoachAssignedAgentNames=function(coachId) {
+    return qaAssociateDirectory().filter(a=>a.isActive!==false && a.showInTeamDistribution!==false && String(a.coachId||'')===String(coachId||'')).map(a=>a.name);
+  };
+  try { return _qaRenderTeamDistributionStrictFlag(); }
+  finally { getCoachAssignedAgentNames=oldNames; }
+};
+
 </script>
 </body>
 </html>
-make sure that agent assigned under specefic coach in performance profile tab are the only agents showing in the team distribution tab and each coach should see only member assigned to them

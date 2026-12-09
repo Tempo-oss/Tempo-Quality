@@ -2100,7 +2100,8 @@ showToast(`Switched to ${appData.config.currentUserRole} Mode`);
 }
 function navigateTo(navId) {
 const allowed = getAllowedTabsForCurrentUser();
-const permitted = appData.config.currentUserRole === 'Admin' || allowed.includes(navId) || (navId.startsWith('kpi-') && allowed.includes('kpi'));
+// QA Handled Tickets is shared with every authenticated workspace user.
+const permitted = appData.config.currentUserRole === 'Admin' || navId === 'handled-tickets' || allowed.includes(navId) || (navId.startsWith('kpi-') && allowed.includes('kpi'));
 if (!permitted) { showToast('You do not have permission to access this section.', 'error'); return; }
 uiState.activeNav = navId;
 toggleMobileSidebar(false);
@@ -2265,7 +2266,8 @@ if (roleAv) roleAv.textContent = appData.config.currentUserRole === 'Admin' ? 'A
 if (wkLbl) wkLbl.textContent = appData.config.currentWeek;
 updateSupabaseHeaderIndicator();
 const allowed = getAllowedTabsForCurrentUser();
-const canSee = id => appData.config.currentUserRole === 'Admin' || allowed.includes(id) || (id.startsWith('kpi-') && allowed.includes('kpi'));
+// QA Handled Tickets is intentionally visible to all signed-in workspace users.
+const canSee = id => appData.config.currentUserRole === 'Admin' || id === 'handled-tickets' || allowed.includes(id) || (id.startsWith('kpi-') && allowed.includes('kpi'));
 const link = (id, icon, label, badge = 0) => {
 if (!canSee(id)) return '';
 return `
@@ -5024,12 +5026,21 @@ return kpiTile(m.name, `${cnt} / ${appData.config.weeklyTicketTarget}`, ok ? 'We
 <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
 <table class="w-full text-left text-xs">
 <thead class="bg-slate-50 text-slate-500 uppercase font-bold border-b border-slate-200">
-<tr><th class="px-4 py-3">Ticket ID</th><th class="px-4 py-3">Member</th><th class="px-4 py-3">Date</th><th class="px-4 py-3">Category</th><th class="px-4 py-3">Notes</th></tr>
+<tr><th class="px-4 py-3">Ticket ID</th><th class="px-4 py-3">Member</th><th class="px-4 py-3">Date</th><th class="px-4 py-3">Category</th><th class="px-4 py-3">Notes</th><th class="px-4 py-3 text-right">Actions</th></tr>
 </thead>
 <tbody class="divide-y divide-slate-100">
-${rows.length === 0 ? `<tr><td colspan="5" class="px-4 py-8 text-center text-slate-400">No tickets logged for this filter.</td></tr>` : rows.map((t) => {
+${rows.length === 0 ? `<tr><td colspan="6" class="px-4 py-8 text-center text-slate-400">No tickets logged for this filter.</td></tr>` : rows.map((t) => {
 const m = appData.teamMembers.find((x) => x.id === t.memberId);
-return `<tr class="hover:bg-slate-50"><td class="px-4 py-2.5 font-mono font-bold text-indigo-600">${esc(t.ticketId)}</td><td class="px-4 py-2.5 font-semibold">${esc(m?.name || t.memberId)}</td><td class="px-4 py-2.5">${esc(t.date)}</td><td class="px-4 py-2.5">${esc(t.category)}</td><td class="px-4 py-2.5 text-slate-600">${esc(t.notes)}</td></tr>`;
+return `<tr class="hover:bg-slate-50">
+<td class="px-4 py-2.5 font-mono font-bold text-indigo-600">${esc(t.ticketId)}</td>
+<td class="px-4 py-2.5 font-semibold">${esc(m?.name || t.memberId)}</td>
+<td class="px-4 py-2.5">${esc(t.date)}</td>
+<td class="px-4 py-2.5">${esc(t.category)}</td>
+<td class="px-4 py-2.5 text-slate-600">${esc(t.notes)}</td>
+<td class="px-4 py-2.5"><div class="flex justify-end gap-2">
+<button type="button" onclick="editHandledTicket('${String(t.id).replace(/'/g, "\\'")}')" class="rounded-md border border-indigo-200 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button>
+<button type="button" onclick="deleteHandledTicket('${String(t.id).replace(/'/g, "\\'")}')" class="rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Delete</button>
+</div></td></tr>`;
 }).join('')}
 </tbody>
 </table>
@@ -5039,7 +5050,7 @@ function addHandledTicket(e) {
 e.preventDefault();
 const d = document.getElementById('ht-date').value;
 appData.handledTickets.unshift({
-id: 'ht-' + Date.now(),
+id: 'ht-' + (window.crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2,9)}`),
 ticketId: document.getElementById('ht-id').value.trim().toUpperCase(),
 memberId: document.getElementById('ht-mem').value,
 date: d,
@@ -5049,7 +5060,46 @@ notes: document.getElementById('ht-notes').value.trim()
 });
 saveState();
 renderHandledTickets();
-showToast('Handled ticket logged!');
+showToast('Handled ticket logged and saved.');
+}
+
+function editHandledTicket(recordId) {
+const record = (appData.handledTickets || []).find(t => String(t.id) === String(recordId));
+if (!record) return showToast('Ticket record was not found.', 'error');
+const ticketId = prompt('Ticket ID:', record.ticketId || '');
+if (ticketId === null) return;
+const members = (appData.teamMembers || []);
+const choices = members.map(m => `${m.id}: ${m.name}`).join('\\n');
+const memberId = prompt(`Member ID (choose from list):\\n${choices}`, record.memberId || '');
+if (memberId === null) return;
+if (!members.some(m => String(m.id) === memberId.trim())) return showToast('Invalid member ID. No changes saved.', 'error');
+const date = prompt('Ticket date (YYYY-MM-DD):', record.date || '');
+if (date === null) return;
+if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date.trim()) || Number.isNaN(Date.parse(date.trim()))) return showToast('Enter a valid date (YYYY-MM-DD). No changes saved.', 'error');
+const category = prompt('Category:', record.category || '');
+if (category === null) return;
+const notes = prompt('Notes:', record.notes || '');
+if (notes === null) return;
+Object.assign(record, {
+ticketId: ticketId.trim().toUpperCase(), memberId: memberId.trim(),
+date: date.trim(), week: getIsoWeek(date.trim()),
+category: category.trim(), notes: notes.trim(), updatedAt: new Date().toISOString()
+});
+saveState();
+renderHandledTickets();
+showToast('Ticket updated and saved.');
+}
+
+function deleteHandledTicket(recordId) {
+const record = (appData.handledTickets || []).find(t => String(t.id) === String(recordId));
+if (!record) return showToast('Ticket record was not found.', 'error');
+if (!confirm(`Delete ticket ${record.ticketId || ''}? This removes only the selected ticket.`)) return;
+const before = appData.handledTickets.length;
+appData.handledTickets = appData.handledTickets.filter(t => String(t.id) !== String(recordId));
+if (appData.handledTickets.length === before) return showToast('Ticket was not deleted.', 'warning');
+saveState();
+renderHandledTickets();
+showToast('Ticket deleted.');
 }
 // =========================================================================
 // 8. INDIVIDUAL KPIS & TRIADS (12-KPI Weighted Scorecard + Submission Months)

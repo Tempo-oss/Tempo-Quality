@@ -6519,7 +6519,51 @@ function renderWeeklyAuditCompliancePanel(options = {}) {
   </section>`;
 }
 function renderCoachWeeklyTrackerCards(coachId, agentNames) {
-  return renderWeeklyAuditCompliancePanel({coachId, agentNames, admin:false});
+  const context = getActiveCoachContext();
+  if (!context?.coach || String(context.coach.id) !== String(coachId)) return '';
+  const allowed = new Set((agentNames || []).map(normalizeCoachIdentity));
+  const weekStart = getTabFilter('team-distribution','coachPlanWeek') || getMondayDateString();
+  const plans = (appData.teamWeeklyPlans || [])
+    .filter(p => String(p.coachId) === String(coachId) && allowed.has(normalizeCoachIdentity(p.agentName)) && String(p.weekStart) === String(weekStart))
+    .sort((a,b) => String(a.agentName||'').localeCompare(String(b.agentName||'')));
+  const escName = n => esc(n).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  return `<section class="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-sm text-slate-900">Weekly Plan Tracker</h3><p class="text-xs text-slate-500">Edit and save tracker updates for your assigned associates. Completed counts can be updated as work progresses.</p></div><label class="text-xs font-semibold text-slate-600">Week <select onchange="setTabFilter('team-distribution','coachPlanWeek',this.value);renderTeamDistribution()" class="ml-1 rounded-lg border border-slate-300 px-2 py-1.5">${getAuditComplianceWeekOptions(agentNames,coachId).map(w=>`<option value="${esc(w)}" ${w===weekStart?'selected':''}>Week of ${esc(w)}</option>`).join('')}</select></label></div>
+    ${plans.length ? plans.map(p => {
+      const id = String(p.id || '');
+      const progress = weeklyPlanProgress(p);
+      const field = (key,label) => `<div class="rounded-lg border border-slate-200 p-2"><strong class="text-[10px]">${label}</strong><div class="grid grid-cols-2 gap-2 mt-2"><label class="text-[10px] text-slate-500">Target<input id="coach-wp-${esc(id)}-${key}-planned" type="number" min="0" step="1" value="${Number(p[key+'Planned']||0)}" readonly class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs bg-slate-50"/></label><label class="text-[10px] text-slate-500">Completed<input id="coach-wp-${esc(id)}-${key}-completed" type="number" min="0" step="1" value="${Number(qaPlanSourceCounts(p)[key]||0)}" readonly class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs bg-slate-50"/></label></div><label class="block mt-2 text-[10px] font-semibold text-slate-600">Calculated progress (%)<input id="coach-wp-${esc(id)}-${key}-progress" type="number" value="${Number(p[key+'Planned']||0)?Math.min(100,Math.round((qaPlanSourceCounts(p)[key]||0)/Number(p[key+'Planned']||1)*100)):0}" readonly class="mt-1 w-full rounded-md border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs"/></label></div>`;
+      return `<article class="rounded-xl border border-slate-200 bg-white p-3 space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><strong class="text-sm text-slate-900">${esc(p.agentName||'Associate')}</strong><p class="text-[10px] text-slate-500">Coach: ${esc(context.coach.name)} · Week: ${esc(p.weekStart||weekStart)}</p><p class="text-[10px] text-slate-400">${p.updatedAt?'Last updated: '+esc(new Date(p.updatedAt).toLocaleString()):'Not updated yet'}</p></div><span class="text-xs font-bold text-indigo-700">${progress.pct}% overall</span></div><div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${field('remote','Remote Audits')}${field('sbs','SBS Audits')}${field('coaching','Coaching Sessions')}</div><label class="block text-[10px] font-semibold text-slate-500">NOTES / BARRIERS / SUPPORT REQUIRED<textarea id="coach-wp-${esc(id)}-notes" rows="2" readonly class="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs">${esc(p.notes||'')}</textarea></label><div class="flex flex-wrap justify-between items-center gap-2"><button type="button" onclick="editCoachSelfWeeklyTrackerCard('${esc(id)}')" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-indigo-700 text-xs font-semibold">Edit plan</button><div class="flex items-center gap-3"><button type="button" onclick="saveCoachSelfWeeklyTrackerCard('${esc(id)}')" class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white">Save tracker updates</button><button type="button" onclick="deleteCoachSelfServicePlan('${esc(id)}','${esc(coachId)}','${escName(p.agentName||'')}')" class="text-rose-600 underline text-xs">Delete plan</button></div></div></article>`;
+    }).join('') : `<p class="rounded-lg border border-dashed border-slate-300 p-5 text-center text-xs text-slate-400">No saved plans for this week. Create a plan in the Weekly Plans section above.</p>`}
+  </section>`;
+}
+function editCoachSelfWeeklyTrackerCard(id) {
+  const plan = (appData.teamWeeklyPlans || []).find(p => String(p.id) === String(id));
+  const context = getActiveCoachContext();
+  if (!plan || !context?.coach || String(plan.coachId) !== String(context.coach.id) || !getCoachAssignedAgentNames(context.coach.id).some(n => normalizeCoachIdentity(n) === normalizeCoachIdentity(plan.agentName))) return showToast('You can only edit tracker plans for your assigned associates.','warning');
+  ['remote','sbs','coaching'].forEach(k => ['planned','completed'].forEach(suffix => { const el=document.getElementById(`coach-wp-${id}-${k}-${suffix}`); if(el) { el.readOnly=false; el.classList.remove('bg-slate-50'); } }));
+  const notes=document.getElementById(`coach-wp-${id}-notes`); if(notes) { notes.readOnly=false; notes.classList.remove('bg-slate-50'); }
+  showToast('Plan unlocked for editing.','success');
+}
+async function saveCoachSelfWeeklyTrackerCard(id) {
+  const plan = (appData.teamWeeklyPlans || []).find(p => String(p.id) === String(id));
+  const context = getActiveCoachContext();
+  if (!plan || !context?.coach || String(plan.coachId) !== String(context.coach.id) || !getCoachAssignedAgentNames(context.coach.id).some(n => normalizeCoachIdentity(n) === normalizeCoachIdentity(plan.agentName))) return showToast('You can only save tracker plans for your assigned associates.','warning');
+  for (const k of ['remote','sbs','coaching']) {
+    const planned = Math.max(0,parseInt(document.getElementById(`coach-wp-${id}-${k}-planned`)?.value||'0',10)||0);
+    const completed = Math.max(0,parseInt(document.getElementById(`coach-wp-${id}-${k}-completed`)?.value||'0',10)||0);
+    if (completed > planned) return showToast(`${k} completed cannot exceed its target.`,'warning');
+    plan[`${k}Planned`] = planned;
+    plan[`${k}Completed`] = completed;
+    plan[`${k}Progress`] = planned ? Math.min(100,Math.round(completed/planned*100)) : 0;
+  }
+  plan.notes = String(document.getElementById(`coach-wp-${id}-notes`)?.value||'').trim();
+  plan.updatedBy = qaAuthUser?.email || 'Coach';
+  plan.updatedAt = new Date().toISOString();
+  saveState();
+  const synced = await syncCoachPlanningImmediately();
+  renderCoachDistributionView(getActiveCoachContext());
+  showToast(synced ? 'Weekly tracker updates saved and synced.' : 'Tracker updates saved locally, but cloud sync needs attention.',synced?'success':'warning');
 }
 
 function normalizeCoachIdentity(value) {

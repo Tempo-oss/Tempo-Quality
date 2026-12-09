@@ -1067,7 +1067,9 @@ async function syncCoachPlanningToSupabase(silent = false) {
     if (!silent) showToast('Coach plans and tracker updates synced to Supabase.');
     return true;
   } catch (err) {
-    if (!silent) showToast('Coach planning sync failed: ' + (err.message || err), 'warning');
+    sbStatus.error = err?.message || String(err || 'Unknown Supabase planning sync error');
+    updateSupabaseHeaderIndicator();
+    if (!silent) showToast('Coach planning sync failed: ' + sbStatus.error, 'warning');
     console.warn('Coach planning sync failed:', err);
     return false;
   }

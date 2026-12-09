@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>QA Team Performance & Operations Management System</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234f46e5'/%3E%3Cpath d='M32 8 51 15v14c0 13-8 22-19 27C21 51 13 42 13 29V15z' fill='none' stroke='white' stroke-width='4'/%3E%3Cpath d='m22 32 7 7 14-16' fill='none' stroke='white' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 <!-- Inter Font -->
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -57,8 +58,9 @@ fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
 <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-72 bg-slate-900 text-slate-200 flex flex-col -translate-x-full lg:translate-x-0 transition-all duration-200 shrink-0">
 <div class="brand-row p-5 border-b border-slate-800 flex items-center justify-between">
 <div class="flex items-center gap-3">
-<div class="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-lg">
+<div class="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-lg relative" title="Quality Assurance">
 <i data-lucide="shield-check" class="w-5 h-5"></i>
+<span class="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-slate-900"></span>
 </div>
 <div class="brand-copy">
 <h1 class="font-bold text-white text-sm tracking-tight leading-tight">QA Ops Central</h1>
@@ -159,14 +161,19 @@ const ticketFields = [
   e?.topic, e?.monitoringType, e?.ticketType, e?.ticket_type,
   e?.category, e?.recordType, e?.record_type, e?.interactionType,
   e?.interaction_type, e?.subject, e?.tags, e?.queue, e?.formName,
-  e?.form_name, e?.requestType, e?.request_type
+  e?.form_name, e?.requestType, e?.request_type, e?.auditType,
+  e?.audit_type, e?.sourceType, e?.source_type, e?.uploadType,
+  e?.upload_type, e?.sourceFileName, e?.fileName, e?.dataSource,
+  e?.recordOrigin, e?.calibrationType, e?.sheet
 ];
 const text = ticketFields
   .flatMap((value) => Array.isArray(value) ? value : [value])
   .filter((value) => value !== undefined && value !== null)
   .map((value) => String(value))
   .join(' ');
-return /\b(?:calibration|certification)\b/i.test(text);
+const explicitFlag = e?.isCalibration === true || e?.is_calibration === true ||
+  /^(?:true|yes|1|calibration|certification)$/i.test(String(e?.isCalibration ?? e?.is_calibration ?? '').trim());
+return explicitFlag || /\b(?:calibration|certification)\b/i.test(text);
 }
 function isExcludedEvaluation(e) {
 return isExcludedPerson(e?.agentName) || isExcludedPerson(e?.takerName) ||
@@ -1879,6 +1886,14 @@ function nameFromEmail(email) {
 if (!email || !email.includes('@')) return '';
 return email.split('@')[0].split(/[._-]+/).filter(Boolean).map((p) => p[0].toUpperCase() + p.slice(1)).join(' ');
 }
+function getAuditorDisplayName(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return 'Unspecified';
+  const emailMatch = raw.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  const withoutEmail = raw.replace(/[<(]?[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}[)>]?/ig, '').replace(/[|,;–—-]+$/g, '').trim();
+  if (withoutEmail) return withoutEmail;
+  return emailMatch ? nameFromEmail(emailMatch[0]) : raw;
+}
 function isValidHttpUrl(str) {
 try {
 const u = new URL(String(str || '').trim());
@@ -1965,6 +1980,38 @@ const a = document.createElement('a');
 a.href = el.toDataURL('image/png');
 a.download = `${filename || canvasId}.png`;
 a.click();
+}
+function expandChartView(canvasId, title) {
+  const source = chartInstances[canvasId];
+  if (!source) return showToast('Chart is not ready to expand.', 'warning');
+  let dataCopy, optionsCopy;
+  try {
+    dataCopy = structuredClone(source.data);
+    optionsCopy = structuredClone(source.options || {});
+  } catch (e) {
+    dataCopy = {
+      labels: Array.isArray(source.data.labels) ? [...source.data.labels] : source.data.labels,
+      datasets: (source.data.datasets || []).map(ds => ({
+        ...ds, data: Array.isArray(ds.data) ? [...ds.data] : ds.data,
+        backgroundColor: Array.isArray(ds.backgroundColor) ? [...ds.backgroundColor] : ds.backgroundColor
+      }))
+    };
+    optionsCopy = { ...(source.options || {}), plugins: { ...(source.options?.plugins || {}) }, scales: { ...(source.options?.scales || {}) } };
+  }
+  const chartType = source.config.type;
+  const plugins = source.config.plugins || [];
+  openModal(`<div class="bg-white rounded-2xl w-full max-w-7xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden">
+    <div class="p-4 border-b border-slate-200 flex items-center justify-between gap-3">
+      <div><h3 class="font-bold text-slate-900 text-sm">${esc(title || 'Expanded Chart')}</h3><p class="text-[11px] text-slate-500">Expanded view · all labels and values visible</p></div>
+      <div class="flex items-center gap-2"><button onclick="downloadChartPng('chart-expanded','${canvasId}-expanded')" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold">Download PNG</button><button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+    </div><div class="p-4 flex-1 overflow-auto"><div style="height:72vh;min-height:480px;min-width:700px"><canvas id="chart-expanded"></canvas></div></div>
+  </div>`);
+  const canvas = document.getElementById('chart-expanded');
+  if (canvas && window.Chart) {
+    optionsCopy.responsive = true;
+    optionsCopy.maintainAspectRatio = false;
+    chartInstances['chart-expanded'] = new Chart(canvas.getContext('2d'), { type: chartType, data: dataCopy, options: optionsCopy, plugins });
+  }
 }
 function downloadCSV(filename, headers, rows) {
 const escCsv = (v) => {
@@ -2704,6 +2751,7 @@ ${chartKey ? `
 <select onchange="uiState.chartTypes['${chartKey}']=this.value; renderQaDashboard()" class="text-[10px] border border-slate-200 rounded px-1.5 py-0.5 bg-slate-50 font-semibold">
 ${['bar', 'horizontalBar', 'line', 'doughnut', 'pie', 'radar'].map((t) => `<option value="${t}" ${curType===t?'selected':''}>${t}</option>`).join('')}
 </select>` : ''}
+${id === 'ch-5' ? `<button onclick="expandChartView('${id}','Chart 5: Auditor Average Score & Audit Count')" title="Expand chart" class="p-1 rounded border border-slate-200 hover:bg-slate-50 text-slate-500"><i data-lucide="maximize-2" class="w-3 h-3"></i></button>` : ''}
 <button onclick="downloadChartPng('${id}','${id}')" class="p-1 rounded border border-slate-200 hover:bg-slate-50 text-slate-500"><i data-lucide="download" class="w-3 h-3"></i></button>
 </div>
 </div>
@@ -2890,7 +2938,7 @@ options: { responsive: true, maintainAspectRatio: false }
 });
 const byAud = {};
 filtered.forEach((e) => {
-const aud = e.takerName || 'Unspecified';
+const aud = getAuditorDisplayName(e.takerName);
 if (!byAud[aud]) byAud[aud] = { sum: 0, cnt: 0 };
 byAud[aud].sum += e.score; byAud[aud].cnt++;
 });
@@ -3250,6 +3298,7 @@ const teamChoice = document.getElementById('qa-up-team').value;
 const mode = document.getElementById('qa-up-mode').value;
 const fileInput = document.getElementById('qa-up-file');
 const pasteText = document.getElementById('qa-up-paste').value.trim();
+const sourceFileName = fileInput?.files?.[0]?.name || '';
 const submitBtn = document.getElementById('qa-up-submit-btn');
 const normKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const ingestMatrix = async (matrix) => {
@@ -3290,6 +3339,9 @@ const colStatus = findCol('Ticket_Status', 'ticket_status');
 const colMon = findCol('Monitoring_Type', 'monitoring_type');
 const colTopic = findCol('Interaction_Related_To', 'interaction_related_to');
 const colRet = findCol('retained_yes_no');
+const colAuditType = findCol('Audit Type', 'audit_type', 'Record Type', 'record_type', 'Ticket Type', 'ticket_type');
+const colSourceType = findCol('Source Type', 'source_type', 'Upload Type', 'upload_type', 'Data Source', 'data_source');
+const colCalibrationFlag = findCol('Is Calibration', 'is_calibration', 'Calibration Flag', 'calibration_flag');
 // Optional SBS fields in the same QA Dashboard upload. Supports explicit completion columns
 // and session-type + session-status exports without requiring a separate SBS upload.
 const colSbsFlag = findCol('SBS Completed', 'Completed SBS', 'SBS Status', 'SBS Completion', 'SBS Done', 'Side by Side Completed', 'Side-by-Side Completed', 'Side by Side Status', 'Side-by-Side Status', 'SBS');
@@ -3332,9 +3384,17 @@ const monitoringTypeRaw = readCell(row, colMon);
 const sbsRecord = Boolean(sbsFlagRaw) || /\bsbs\b|side[ -]?by[ -]?side/i.test(sessionTypeRaw);
 const sbsValue = String(sbsFlagRaw || sessionStatusRaw).trim().toLowerCase();
 const sbsCompleted = sbsRecord && (/^(completed|complete|done|yes|true|1|100%|passed)$/i.test(sbsValue) || (sbsFlagRaw && Number(sbsFlagRaw) > 0));
+const auditTypeRaw = readCell(row, colAuditType);
+const sourceTypeRaw = readCell(row, colSourceType);
+const calibrationFlagRaw = readCell(row, colCalibrationFlag);
 const rec = {
 id: '',
 sheet,
+sourceFileName,
+auditType: auditTypeRaw,
+sourceType: sourceTypeRaw,
+isCalibration: /^(?:true|yes|1|calibration|certification)$/i.test(calibrationFlagRaw) ||
+  /\b(?:calibration|certification)\b/i.test(`${auditTypeRaw} ${sourceTypeRaw} ${sourceFileName}`),
 conversationId: convId || `ROW-${r}`,
 agentName: agentName || 'Unknown Agent',
 agentEmail: email,
@@ -3370,16 +3430,19 @@ await yieldToMain();
 const batchDedup = deduplicateEvaluations(importedRaw);
 const imported = batchDedup.unique;
 let exactDupesRemoved = batchDedup.removedCount;
+const existingBeforeClean = Array.isArray(appData.rawEvaluations) ? appData.rawEvaluations : [];
+const excludedExisting = existingBeforeClean.filter(isExcludedEvaluation);
+const cleanExisting = existingBeforeClean.filter((e) => !isExcludedEvaluation(e));
 let combinedList = [];
 if (mode === 'replace') {
-const otherSheets = appData.rawEvaluations.filter((e) => e.sheet !== sheet);
+const otherSheets = cleanExisting.filter((e) => e.sheet !== sheet);
 if (sbClient && sbConfig.autoSync) await clearSupabaseSheetEvaluations(sheet);
 const mergedDedup = deduplicateEvaluations([...imported, ...otherSheets]);
 exactDupesRemoved += mergedDedup.removedCount;
 combinedList = mergedDedup.unique;
 } else if (mode === 'dedupe') {
 const map = new Map();
-appData.rawEvaluations.forEach((e) => {
+cleanExisting.forEach((e) => {
 const k = `${e.sheet}::${e.conversationId || e.id}`;
 map.set(k, e);
 });
@@ -3393,7 +3456,7 @@ exactDupesRemoved += mergedDedup.removedCount;
 combinedList = mergedDedup.unique;
 } else {
 // Keep existing records first so already-stored audits aren't duplicated
-const existingFingerprints = new Set(appData.rawEvaluations.map((e) => getEvaluationFingerprint(e)));
+const existingFingerprints = new Set(cleanExisting.map((e) => getEvaluationFingerprint(e)));
 const trulyNew = [];
 for (let i = 0; i < imported.length; i++) {
 const fp = getEvaluationFingerprint(imported[i]);
@@ -3404,11 +3467,16 @@ existingFingerprints.add(fp);
 trulyNew.push(imported[i]);
 }
 }
-combinedList = [...trulyNew, ...appData.rawEvaluations];
+combinedList = [...trulyNew, ...cleanExisting];
 imported.length = 0;
 imported.push(...trulyNew);
 }
 appData.rawEvaluations = combinedList;
+if (excludedExisting.length && sbClient && sbConfig.autoSync) {
+  for (const oldRow of excludedExisting) {
+    if (oldRow?.id) await deleteSupabaseRecord('qa_evaluations', oldRow.id);
+  }
+}
 const sbsKpisUpdated = syncSbsKpisFromQaDashboard();
 uiState.selectedAgents = [];
 uiState.qaDataset = 'Combined';
@@ -3427,7 +3495,8 @@ showToast(`Saved ${imported.length.toLocaleString()} locally, but Supabase sync 
 closeModal();
 renderQaDashboard();
 const dupeNote = exactDupesRemoved > 0 ? ` (${exactDupesRemoved.toLocaleString()} exact duplicate${exactDupesRemoved === 1 ? '' : 's'} removed)` : '';
-const excludedNote = excludedCalibrationCertification > 0 ? ` • excluded ${excludedCalibrationCertification.toLocaleString()} calibration/certification ticket(s)` : '';
+const excludedTotal = excludedCalibrationCertification + excludedExisting.length;
+const excludedNote = excludedTotal > 0 ? ` • excluded ${excludedTotal.toLocaleString()} calibration/certification record(s) from QA data` : '';
 showToast(`Imported ${imported.length.toLocaleString()} unique ${schema.label} audits${dupeNote}${excludedNote}${cappedNotice}${sbsKpisUpdated ? ` • refreshed SBS KPI for ${sbsKpisUpdated} specialist/month group(s)` : ''}${sbClient && sbConfig.autoSync ? ' & synced to Supabase!' : '!'}`);
 };
 if (fileInput && fileInput.files && fileInput.files[0]) {
@@ -5473,6 +5542,7 @@ openModal(`
 <input id="cal-up-name" type="text" value="${program} Bi-Weekly (${curW})" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 </div>
 </div>
+${program === 'Wins' ? `<div><label class="block text-xs font-semibold text-slate-600 mb-1">Wins Calibration Category *</label><select id="cal-up-type" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="Sales">Sales Calibration</option><option value="Retention">Retention Calibration</option></select></div>` : ''}
 <div>
 <label class="block text-xs font-semibold text-slate-600 mb-1">Reference Benchmark Rule (Adjustable per Attribute After Upload)</label>
 <select id="cal-up-bench" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
@@ -5596,6 +5666,7 @@ if (!parsed) return showToast('Could not detect participant columns & Yes/No att
 const session = recomputeCalibrationSession({
 id: 'cal-' + Date.now(),
 program,
+calibrationType: program === 'Wins' ? (document.getElementById('cal-up-type')?.value || 'Unclassified') : '',
 year: Number(dateStr.slice(0, 4)) || appData.config.activeYear,
 week,
 date: dateStr,
@@ -5647,13 +5718,20 @@ const mc = document.getElementById('main-content');
 const tabKey = 'cal-' + program;
 const f = getTabFilter(tabKey);
 const allProg = appData.calibrations.filter((c) => c.program === program);
-allProg.forEach((c) => { if (c.matrixRows && c.matrixRows.length) recomputeCalibrationSession(c); });
+allProg.forEach((c) => {
+  if (program === 'Wins' && !c.calibrationType) {
+    const title = `${c.sessionName || ''} ${c.notes || ''}`.toLowerCase();
+    c.calibrationType = /retention/.test(title) ? 'Retention' : /sales/.test(title) ? 'Sales' : 'Unclassified';
+  }
+  if (c.matrixRows && c.matrixRows.length) recomputeCalibrationSession(c);
+});
 const availableWeeks = Array.from(new Set(allProg.map((c) => c.week || getIsoWeek(c.date)))).sort().reverse();
 const sessions = allProg
 .filter((c) => {
 const w = c.week || getIsoWeek(c.date);
 if (f.year !== 'All' && c.year !== Number(f.year)) return false;
 if (f.calWeek && f.calWeek !== 'All' && w !== f.calWeek) return false;
+if (program === 'Wins' && f.calType && f.calType !== 'All' && (c.calibrationType || 'Unclassified') !== f.calType) return false;
 if (!matchesDateRange(c.date, f.dateStart, f.dateEnd)) return false;
 return true;
 })
@@ -5692,6 +5770,7 @@ ${tabYearSelectHtml(tabKey, `renderCalibration('${program}')`, true)}
 ${availableWeeks.map((w) => `<option value="${esc(w)}" ${f.calWeek===w?'selected':''}>Week ${esc(w)}</option>`).join('')}
 </select>
 ${tabDateRangeBarHtml(tabKey, `renderCalibration('${program}')`, 'Date Range:')}
+${program === 'Wins' ? `<select onchange="setTabFilter('${tabKey}','calType',this.value); renderCalibration('Wins')" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50 font-semibold"><option value="All" ${(!f.calType || f.calType==='All')?'selected':''}>All Wins Calibrations</option><option value="Sales" ${f.calType==='Sales'?'selected':''}>Sales Calibration</option><option value="Retention" ${f.calType==='Retention'?'selected':''}>Retention Calibration</option><option value="Unclassified" ${f.calType==='Unclassified'?'selected':''}>Unclassified</option></select>` : ''}
 </div>
 <div class="flex flex-wrap items-center gap-2">
 <button onclick="openCalBulkUploadModal('${program}')" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm">
@@ -5709,6 +5788,7 @@ ${tabDateRangeBarHtml(tabKey, `renderCalibration('${program}')`, 'Date Range:')}
 <input id="cal-week-in" type="week" value="${appData.config.currentWeek}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="cal-name" type="text" required placeholder="${program} Bi-Weekly Session #" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="cal-notes" type="text" placeholder="Disagreements / Notes..." class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+${program === 'Wins' ? `<select id="cal-manual-type" required class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="Sales">Sales Calibration</option><option value="Retention">Retention Calibration</option></select>` : ''}
 </div>
 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
 ${appData.teamMembers.map((m) => `<div><label class="block text-[11px] font-semibold text-slate-500 mb-1">${esc(m.name)} Score (%)</label><input id="cal-sc-${m.id}" type="number" min="0" max="100" required value="92" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" /></div>`).join('')}
@@ -5726,7 +5806,7 @@ ${sessions.length > 0 ? `
 <div class="flex flex-wrap gap-1.5">
 ${sessions.map((s) => `
 <button onclick="setTabFilter('${tabKey}','calSelectedId','${s.id}'); renderCalibration('${program}')" class="px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${activeSession?.id === s.id ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'}">
-${esc(s.week || getIsoWeek(s.date))} • ${esc(s.sessionName)} (${s.alignmentScore}%)
+${esc(s.week || getIsoWeek(s.date))} • ${program === 'Wins' ? `<span class="opacity-90">${esc(s.calibrationType || 'Unclassified')} · </span>` : ''}${esc(s.sessionName)} (${s.alignmentScore}%)
 </button>`).join('')}
 </div>
 <div class="flex rounded-lg border border-slate-200 bg-white overflow-hidden text-xs font-semibold">
@@ -5754,7 +5834,7 @@ ${sessions.length > 0 && (f.calView === 'both' || f.calView === 'charts') ? `
 </div>
 <button onclick="downloadChartPng('ch-cal-attr','${program}_attribute_alignment')" class="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
 </div>
-<div class="h-72 relative"><canvas id="ch-cal-attr"></canvas></div>
+<div class="relative overflow-y-auto" style="height:${Math.min(900, Math.max(360, (activeSession?.matrixRows?.length || 0) * 34))}px"><canvas id="ch-cal-attr"></canvas></div>
 </div>
 <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
 <div class="flex items-start justify-between gap-2 mb-3">
@@ -5872,13 +5952,14 @@ ${sessions.length > 0 && f.calView === 'history' ? `
 <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
 <table class="w-full text-left text-xs">
 <thead class="bg-slate-50 text-slate-500 uppercase font-bold border-b border-slate-200">
-<tr><th class="px-4 py-3">Week</th><th class="px-4 py-3">Date</th><th class="px-4 py-3">Session</th><th class="px-4 py-3 text-right">Overall Alignment</th><th class="px-4 py-3">Details</th><th class="px-4 py-3 text-right">Actions</th></tr>
+<tr><th class="px-4 py-3">Week</th><th class="px-4 py-3">Date</th>${program === 'Wins' ? '<th class="px-4 py-3">Category</th>' : ''}<th class="px-4 py-3">Session</th><th class="px-4 py-3 text-right">Overall Alignment</th><th class="px-4 py-3">Details</th><th class="px-4 py-3 text-right">Actions</th></tr>
 </thead>
 <tbody class="divide-y divide-slate-100">
 ${sessions.map((s) => `
 <tr class="hover:bg-slate-50">
 <td class="px-4 py-2.5 font-mono font-semibold text-indigo-600">${esc(s.week || getIsoWeek(s.date))}</td>
 <td class="px-4 py-2.5">${s.date}</td>
+${program === 'Wins' ? `<td class="px-4 py-2.5"><span class="inline-flex rounded-full px-2 py-1 text-[10px] font-bold ${s.calibrationType==='Retention'?'bg-emerald-100 text-emerald-700':s.calibrationType==='Sales'?'bg-indigo-100 text-indigo-700':'bg-slate-100 text-slate-600'}">${esc(s.calibrationType || 'Unclassified')}</span></td>` : ''}
 <td class="px-4 py-2.5 font-bold">${esc(s.sessionName)}</td>
 <td class="px-4 py-2.5 text-right font-extrabold ${s.alignmentScore >= appData.config.alignmentTarget ? 'text-emerald-600' : 'text-amber-600'}">${s.alignmentScore}%</td>
 <td class="px-4 py-2.5 text-slate-600">${esc(s.notes)}</td>
@@ -5916,7 +5997,12 @@ options: {
 indexAxis: 'y',
 responsive: true,
 maintainAspectRatio: false,
-scales: { x: { min: 0, max: 112 } }
+layout: { padding: { right: 18 } },
+plugins: { legend: { display: true }, tooltip: { callbacks: { title: (items) => items?.[0]?.label || '' } } },
+scales: {
+  x: { min: 0, max: 112, title: { display: true, text: 'Alignment (%)' }, ticks: { callback: (v) => `${v}%` } },
+  y: { ticks: { autoSkip: false, font: { size: 10 } } }
+}
 }
 });
 }
@@ -5984,7 +6070,9 @@ const alignmentScore = Math.round(Math.max(0, Math.min(100, mean - spread * 0.25
 const dateStr = document.getElementById('cal-date').value;
 const week = document.getElementById('cal-week-in')?.value || getIsoWeek(dateStr);
 appData.calibrations.unshift({
-id: 'cal-' + Date.now(), program, year: Number(dateStr.slice(0, 4)) || appData.config.activeYear,
+id: 'cal-' + Date.now(), program,
+calibrationType: program === 'Wins' ? (document.getElementById('cal-manual-type')?.value || 'Unclassified') : '',
+year: Number(dateStr.slice(0, 4)) || appData.config.activeYear,
 week, date: dateStr, sessionName: document.getElementById('cal-name').value.trim(),
 scores, alignmentScore, notes: document.getElementById('cal-notes').value.trim()
 });
@@ -7050,6 +7138,19 @@ document.getElementById('main-content').innerHTML = `
 // AGENT DEVELOPMENT PROFILES — COACH ASSIGNMENT, COACHING, INSIGHTS, QIP & ACTIONS
 // =========================================================================
 function agentProfileStore() { if (!Array.isArray(appData.agentProfiles)) appData.agentProfiles = []; return appData.agentProfiles; }
+function copyAgentQualityInsight(agentId, recordId) {
+  const agent = agentProfileStore().find(a => a.id === agentId);
+  const insight = (agent?.insights || []).find(x => x.id === recordId);
+  if (!insight) return showToast('Insight not found.', 'warning');
+  const text = [
+    `Quality Insight: ${insight.title || 'Untitled'}`,
+    `Date: ${insight.date || '—'}`,
+    `Sentiment: ${String(insight.sentiment || 'neutral').toUpperCase()}`,
+    '',
+    insight.notes || insight.description || insight.text || ''
+  ].join('\\n');
+  copyTextToClipboard(text);
+}
 function containsExcludedRecord(value) {
   if (typeof value === 'string') return isExcludedPerson(value);
   if (Array.isArray(value)) return value.some(containsExcludedRecord);
@@ -7104,7 +7205,7 @@ function renderAgentProfilesPanel(coachId, compact = false) {
     const entries = type => (selected[type] || []).filter(x => matchesDateRange(x.date, pf.dateStart, pf.dateEnd)).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const coachingEntries = entries('coaching').filter(x => String(x.type || 'Coaching').toLowerCase() !== 'sbs');
     const renderRecord = (x, recordLabel='') => { const isInsight=recordLabel==='Quality Insights'; const tone=x.sentiment==='positive'?'border-l-4 border-l-emerald-500 bg-emerald-50/70':x.sentiment==='negative'?'border-l-4 border-l-rose-500 bg-rose-50/70':'border-l-4 border-l-slate-300 bg-slate-50'; const badge=x.sentiment==='positive'?'<span class="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-bold">POSITIVE</span>':x.sentiment==='negative'?'<span class="rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-bold">NEGATIVE</span>':''; return `<div class="border-t border-slate-100 pt-2 text-xs ${isInsight?`rounded-lg ${tone} p-3 mt-2`:''}"><div class="flex justify-between items-center gap-2"><strong>${esc(x.title || x.focus || x.type || 'Record')}</strong><div class="flex items-center gap-2">${isInsight?badge:''}<span class="text-slate-400">${esc(x.date || '')}</span></div></div><p class="text-slate-600 whitespace-pre-wrap mt-1">${esc(x.notes || x.description || x.text || '')}</p>${x.qipData?.introduction?`<p class="mt-2"><b>Introduction:</b> ${esc(x.qipData.introduction)}</p>`:''}${x.qipData?.empowerment?`<p class="mt-1"><b>Empowerment:</b> ${esc(x.qipData.empowerment)}</p>`:''}${(x.qipData?.focusAreas||[]).map(a=>`<div class="mt-2 rounded-lg bg-slate-50 p-2"><b>${esc(a.title)}</b>${a.expectation?`<p>Expectation: ${esc(a.expectation)}</p>`:''}${a.actionPlan?`<p>Action plan: ${esc(a.actionPlan)}</p>`:''}${a.goal?`<p>Goal: ${esc(a.goal)}</p>`:''}</div>`).join('')}${x.status?`<span class="inline-block mt-1 text-[10px] font-bold text-indigo-700">${esc(x.status)}</span>`:''}</div>`; }
-    const recordList = (items, label) => { const typeKey = /coaching/i.test(label)?'coaching':(/insight/i.test(label)?'insights':(/qip/i.test(label)?'qip':'actions')); return `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(x=>`${renderRecord(x,label)}<div class="flex justify-end -mt-1"><button type="button" onclick="deleteAgentDevelopmentRecord('${selected.id}','${typeKey}','${x.id}')" class="text-[10px] text-rose-600 hover:underline">Delete record</button></div>`).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`; };
+    const recordList = (items, label) => { const typeKey = /coaching/i.test(label)?'coaching':(/insight/i.test(label)?'insights':(/qip/i.test(label)?'qip':'actions')); return `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(x=>`${renderRecord(x,label)}<div class="flex justify-end gap-3 -mt-1">${typeKey==='insights'?`<button type="button" onclick="copyAgentQualityInsight('${selected.id}','${x.id}')" class="text-[10px] text-indigo-600 hover:underline inline-flex items-center gap-1"><i data-lucide="copy" class="w-3 h-3"></i>Copy insight</button>`:''}<button type="button" onclick="deleteAgentDevelopmentRecord('${selected.id}','${typeKey}','${x.id}')" class="text-[10px] text-rose-600 hover:underline">Delete record</button></div>`).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`; };
     const sbsHistory = sbsRows.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     detail = `<div class="space-y-4 border-t border-slate-200 pt-4">
       <div class="flex flex-wrap items-center justify-between gap-2">

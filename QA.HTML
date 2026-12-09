@@ -4142,6 +4142,141 @@ setTimeout(function() { window.print(); }, 180);
 });
 };
 <\/script>` : ''}
+
+
+/* ===== Final coach Team Distribution parity + explicit cloud-save diagnostics =====
+   Coaches render the same Team Distribution tracker/filter interface as admins,
+   but all data collections are temporarily scoped to the signed-in coach's
+   active, visible associates. Role is restored before any user interaction. */
+(function(){
+  const _qaFullTeamDistributionRenderer = renderTeamDistribution;
+  renderTeamDistribution = function(){
+    const coachContext = (appData.config.currentUserRole === 'Coach' && typeof getActiveCoachContext === 'function') ? getActiveCoachContext() : null;
+    if (!coachContext || !coachContext.coach) return _qaFullTeamDistributionRenderer();
+    const coach = coachContext.coach;
+    const directory = typeof qaAssociateDirectory === 'function' ? qaAssociateDirectory() : [];
+    const allowedNames = new Set(directory
+      .filter(a => a.isActive !== false && a.showInTeamDistribution !== false && String(a.coachId||'') === String(coach.id))
+      .map(a => normalizeCoachIdentity(a.name)));
+    // Older workspaces may not yet have directory rows; use explicit profile assignments only.
+    if (!allowedNames.size) getProfileAssignedAgentNames(coach.id).forEach(n => allowedNames.add(normalizeCoachIdentity(n)));
+    const keepName = v => allowedNames.has(normalizeCoachIdentity(v));
+    const fields = ['teamRoster','teamAssignments','teamDistribution','teamWeeklyPlans','teamDailyTracker','coachAssignments','agentProfiles','rawEvaluations','handledTickets','ataAudits','triads','associateSchedule','teamHandledTickets'];
+    const original = {};
+    fields.forEach(k => { original[k] = appData[k]; });
+    const originalRole = appData.config.currentUserRole;
+    const originalGetContext = getActiveCoachContext;
+    try {
+      appData.teamRoster = (original.teamRoster||[]).filter(r => keepName(r.agentName||r.agent_name||r.name));
+      if (Array.isArray(original.teamDistribution)) appData.teamDistribution = original.teamDistribution.filter(r => !r.agentName || keepName(r.agentName));
+      appData.teamWeeklyPlans = (original.teamWeeklyPlans||[]).filter(r => String(r.coachId)===String(coach.id) && keepName(r.agentName));
+      appData.teamDailyTracker = (original.teamDailyTracker||[]).filter(r => String(r.coachId)===String(coach.id));
+      appData.coachAssignments = (original.coachAssignments||[]).filter(r => String(r.coachId)===String(coach.id) && keepName(r.agentName));
+      appData.agentProfiles = (original.agentProfiles||[]).filter(r => keepName(r.name||r.agentName||r.agent_name));
+      ['rawEvaluations','handledTickets','teamHandledTickets','ataAudits','triads'].forEach(k => {
+        if (Array.isArray(original[k])) appData[k] = original[k].filter(r => !((r.agentName||r.agent_name||r.auditedEmployee||r.audited_employee) || '') || keepName(r.agentName||r.agent_name||r.auditedEmployee||r.audited_employee));
+      });
+      if (Array.isArray(original.associateSchedule)) appData.associateSchedule = original.associateSchedule.filter(r => keepName(r.agentName||r.agent_name||r.name));
+      // Render the full Team Distribution implementation, not the reduced coach-only card.
+      appData.config.currentUserRole = 'Admin';
+      getActiveCoachContext = function(){ return null; };
+      _qaFullTeamDistributionRenderer();
+    } finally {
+      fields.forEach(k => { appData[k] = original[k]; });
+      appData.config.currentUserRole = originalRole;
+      getActiveCoachContext = originalGetContext;
+    }
+    // Privileged controls remain hidden even though the shared admin renderer was used.
+    const root = document.getElementById('main-content');
+    if (root) {
+      root.querySelectorAll('button,a,label').forEach(el => {
+        const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+        if (t.includes('force delete') || t.includes('delete all data') || t.includes('upload roster') || t.includes('manage coach assignments')) el.style.display='none';
+      });
+      root.querySelectorAll('input[type=file]').forEach(el => { el.disabled=true; el.closest('label')?.style && (el.closest('label').style.display='none'); });
+    }
+  };
+})();
+
+// Replace the previous best-effort sync with a verified upsert. A false result
+// now always carries the actual auth/config/RLS/schema error in sbStatus.error.
+syncCoachPlanningToSupabase = async function(silent=false){
+  const fail = (message) => {
+    sbStatus.error = String(message || 'Unknown Supabase save error');
+    try { updateSupabaseHeaderIndicator(); } catch(_) {}
+    if (!silent) showToast('Cloud save failed: ' + sbStatus.error, 'error');
+    console.error('Tempo QA cloud save failed:', sbStatus.error);
+    return false;
+  };
+  if (!sbClient) return fail('Supabase client is not initialized. Check the Supabase URL and anon key.');
+  if (!qaAuthUser) return fail('You are not signed in to Supabase. Sign out and sign in again.');
+  if (!sbConfig.autoSync) return fail('Automatic cloud sync is disabled in Supabase settings. Enable Auto Sync and save the settings.');
+  try {
+    const sessionResult = await sbClient.auth.getSession();
+    if (sessionResult?.error) throw sessionResult.error;
+    const session = sessionResult?.data?.session;
+    if (!session?.access_token) return fail('Your Supabase login session has expired. Sign out and sign in again.');
+    const email = normalizeCoachIdentity(session.user?.email || qaAuthUser.email || '');
+    const isAdmin = !!qaIsWorkspaceAdmin || appData.config.currentUserRole === 'Admin';
+    const ownCoach = (appData.teamMembers||[]).find(m => normalizeCoachIdentity(m.email)===email) || (typeof getActiveCoachContext==='function' ? getActiveCoachContext()?.coach : null);
+    if (!isAdmin && !ownCoach) return fail('Could not match your signed-in email to a coach profile. Ask the admin to verify the coach email in Team Members. Signed in as: ' + (email || '(email unavailable)'));
+    const ws = sbConfig.workspaceId || 'default';
+    const check = async (label, query) => { const result = await query; if (result?.error) throw new Error(label + ': ' + result.error.message + (result.error.code ? ' [code ' + result.error.code + ']' : '')); };
+    if (isAdmin) {
+      const profiles = (appData.teamMembers||[]).filter(m=>m.id&&m.email).map(m=>({id:String(m.id),workspace_id:ws,coach_name:String(m.name||''),coach_email:normalizeCoachIdentity(m.email),updated_at:new Date().toISOString()}));
+      if (profiles.length) await check('Saving coach profiles', sbClient.from('qa_coach_profiles').upsert(profiles,{onConflict:'workspace_id,id'}));
+      const assignments = (appData.coachAssignments||[]).filter(a=>a.coachId&&a.agentName).map(a=>({id:String(a.id||('assign-'+hashFingerprint(String(a.agentName)+'|'+String(a.coachId)))),workspace_id:ws,coach_id:String(a.coachId),agent_id:String(a.agentId||''),agent_name:String(a.agentName),updated_at:new Date().toISOString()}));
+      if (assignments.length) await check('Saving coach-to-associate assignments', sbClient.from('qa_coach_agent_assignments').upsert(assignments,{onConflict:'workspace_id,id'}));
+    }
+    const plans = (appData.teamWeeklyPlans||[]).filter(p=>isAdmin || String(p.coachId)===String(ownCoach.id)).map(p=>({
+      id:String(p.id),workspace_id:ws,coach_id:String(p.coachId),agent_name:String(p.agentName||''),week_start:String(p.weekStart||''),week_end:String(p.weekEnd||''),
+      remote_planned:Number(p.remotePlanned||0),remote_completed:Number(p.remoteCompleted||0),sbs_planned:Number(p.sbsPlanned||0),sbs_completed:Number(p.sbsCompleted||0),
+      coaching_planned:Number(p.coachingPlanned||0),coaching_completed:Number(p.coachingCompleted||0),remote_progress:Number(p.remoteProgress||0),sbs_progress:Number(p.sbsProgress||0),
+      coaching_progress:Number(p.coachingProgress||0),updated_by:String(p.updatedBy||email),notes:String(p.notes||''),created_at:p.createdAt||new Date().toISOString(),updated_at:new Date().toISOString()
+    }));
+    if (plans.length) await check('Saving weekly plans to qa_coach_weekly_plans', sbClient.from('qa_coach_weekly_plans').upsert(plans,{onConflict:'workspace_id,id'}));
+    const daily = (appData.teamDailyTracker||[]).filter(r=>isAdmin || String(r.coachId)===String(ownCoach.id)).map(r=>({
+      id:String(r.id),workspace_id:ws,coach_id:String(r.coachId),coach_name:String(r.coachName||''),entry_date:String(r.date||''),activity_type:String(r.activityType||'Remote Audit'),
+      planned_count:Number(r.plannedCount||0),completed_count:Number(r.completedCount||0),updated_by:String(r.updatedBy||email),notes:String(r.notes||''),created_at:r.createdAt||new Date().toISOString(),updated_at:new Date().toISOString()
+    }));
+    if (daily.length) await check('Saving daily tracker rows to qa_coach_daily_tracker', sbClient.from('qa_coach_daily_tracker').upsert(daily,{onConflict:'workspace_id,id'}));
+    sbStatus.error='';
+    try { updateSupabaseHeaderIndicator(); } catch(_) {}
+    if (!silent) showToast('Weekly plan and tracker updates saved to Supabase.','success');
+    return true;
+  } catch(err) {
+    return fail(err?.message || err?.details || String(err));
+  }
+};
+
+// Ensure all save paths use the same diagnostic cloud-sync routine.
+syncCoachPlanningImmediately = async function(){ clearTimeout(window._sbCoachPlanTimer); return await syncCoachPlanningToSupabase(false); };
+
+// Do not silently report local success when the cloud save fails.
+async function saveCoachWeeklyPlanCard(id){
+  const plan=(appData.teamWeeklyPlans||[]).find(x=>String(x.id)===String(id));
+  if(!plan) return showToast('Weekly tracker row was not found.','error');
+  for(const k of ['remote','sbs','coaching']){
+    const planned=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-planned')?.value||'0',10)||0);
+    const completed=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-completed')?.value||'0',10)||0);
+    plan[k + 'Planned']=planned; plan[k + 'Completed']=completed;
+    plan[k + 'Progress']=Math.max(0,Math.min(100,Number(document.getElementById('wp-' + id + '-' + k + '-progress')?.value||0)));
+  }
+  plan.notes=String(document.getElementById('wp-' + id + '-notes')?.value||'').trim();
+  plan.updatedBy=qaAuthUser?.email||'Local user'; plan.updatedAt=new Date().toISOString();
+  saveState();
+  const synced=await syncCoachPlanningToSupabase(false);
+  renderTeamDistribution();
+  if(!synced) showToast('Changes are on this device only. Cloud save failed: '+(sbStatus.error||'Unknown error'),'error');
+  return synced;
+};
+
+// Force Delete is available only to the workspace owner/admin account.
+(function(){
+  const _forceRender=renderApp;
+  renderApp=function(){ _forceRender(); if(!qaIsWorkspaceAdmin){ const root=document.getElementById('main-content'); root?.querySelectorAll('button,a').forEach(el=>{const t=(el.innerText||el.textContent||'').toLowerCase();if(t.includes('force delete')) el.style.display='none';}); } };
+})();
+
 </body>
 </html>`;
 return {
@@ -6279,14 +6414,14 @@ function getWeeklyPlanForCoach(coachId, agentName, weekStart) {
 }
 function weeklyPlanProgress(plan) {
   const fields = ['remote','sbs','coaching'];
-  const hasManual = fields.some(k => plan && plan[`${k}Progress`] !== undefined && plan[`${k}Progress`] !== null && plan[`${k}Progress`] !== '');
+  const hasManual = fields.some(k => plan && plan[k + 'Progress'] !== undefined && plan[k + 'Progress'] !== null && plan[k + 'Progress'] !== '');
   const percentages = fields.map(k => {
-    if (hasManual) return Math.max(0, Math.min(100, Number(plan?.[`${k}Progress`] || 0)));
-    const target = Number(plan?.[`${k}Planned`] || 0), done = Number(plan?.[`${k}Completed`] || 0);
+    if (hasManual) return Math.max(0, Math.min(100, Number(plan?.[k + 'Progress'] || 0)));
+    const target = Number(plan?.[k + 'Planned'] || 0), done = Number(plan?.[k + 'Completed'] || 0);
     return target ? Math.min(100, Math.round(done / target * 100)) : 0;
   });
-  const planned = fields.reduce((n,k)=>n+Number(plan?.[`${k}Planned`]||0),0);
-  const completed = fields.reduce((n,k)=>n+Number(plan?.[`${k}Completed`]||0),0);
+  const planned = fields.reduce((n,k)=>n+Number(plan?.[k + 'Planned']||0),0);
+  const completed = fields.reduce((n,k)=>n+Number(plan?.[k + 'Completed']||0),0);
   return {planned,completed,pct:Math.round(percentages.reduce((a,b)=>a+b,0)/fields.length)};
 }
 function previewWeeklyPlanProgress() {
@@ -6294,7 +6429,7 @@ function previewWeeklyPlanProgress() {
   if (!form) return;
   const fields = ['remote','sbs','coaching'];
   const percentages = fields.map(k => {
-    const input = form.elements[`${k}Progress`];
+    const input = form.elements[k + 'Progress'];
     const pct = Math.max(0, Math.min(100, Number(input?.value || 0)));
     const bar = document.getElementById(`weekly-${k}-progress`);
     const label = document.getElementById(`weekly-${k}-pct`);
@@ -6302,8 +6437,8 @@ function previewWeeklyPlanProgress() {
     if (label) label.textContent = `${pct}%`;
     return pct;
   });
-  const planned = fields.reduce((n,k)=>n+Math.max(0,Number(form.elements[`${k}Planned`]?.value||0)),0);
-  const completed = fields.reduce((n,k)=>n+Math.max(0,Number(form.elements[`${k}Completed`]?.value||0)),0);
+  const planned = fields.reduce((n,k)=>n+Math.max(0,Number(form.elements[k + 'Planned']?.value||0)),0);
+  const completed = fields.reduce((n,k)=>n+Math.max(0,Number(form.elements[k + 'Completed']?.value||0)),0);
   const pct = Math.round(percentages.reduce((a,b)=>a+b,0)/fields.length);
   const bar = document.getElementById('weekly-total-progress');
   const label = document.getElementById('weekly-total-pct');
@@ -6323,9 +6458,9 @@ async function saveCoachWeeklyPlan(e) {
   if(!(appData.coachAssignments||[]).some(a=>a.coachId===coach.id && normalizeCoachIdentity(a.agentName)===normalizeCoachIdentity(agentName))) return showToast('This agent is not assigned to the selected coach. Assign the agent first.','warning');
   const entry={coachId:coach.id,coachName:coach.name,agentName,weekStart,weekEnd:getWeekEndDate(weekStart),notes:String(data.notes||'').trim(),updatedBy:qaAuthUser?.email || 'Local user',updatedAt:new Date().toISOString()};
   for(const k of ['remote','sbs','coaching']){
-    entry[`${k}Planned`]=Math.max(0,parseInt(data[`${k}Planned`]||'0',10)||0);
-    entry[`${k}Completed`]=Math.max(0,parseInt(data[`${k}Completed`]||'0',10)||0);
-    entry[`${k}Progress`]=Math.max(0,Math.min(100,Number(data[`${k}Progress`]||0)));
+    entry[k + 'Planned']=Math.max(0,parseInt(data[k + 'Planned']||'0',10)||0);
+    entry[k + 'Completed']=Math.max(0,parseInt(data[k + 'Completed']||'0',10)||0);
+    entry[k + 'Progress']=Math.max(0,Math.min(100,Number(data[k + 'Progress']||0)));
   }
   if(!Array.isArray(appData.teamWeeklyPlans)) appData.teamWeeklyPlans=[];
   const submittedId=String(data.entryId||'');
@@ -6367,12 +6502,12 @@ async function saveCoachWeeklyPlanCard(id) {
   const plan=(appData.teamWeeklyPlans||[]).find(x=>x.id===id);
   if(!plan) return showToast('Weekly tracker row was not found.','warning');
   for(const k of ['remote','sbs','coaching']) {
-    const planned=Math.max(0,parseInt(document.getElementById(`wp-${id}-${k}-planned`)?.value||'0',10)||0);
-    const completed=Math.max(0,parseInt(document.getElementById(`wp-${id}-${k}-completed`)?.value||'0',10)||0);
-    plan[`${k}Planned`]=planned; plan[`${k}Completed`]=completed;
-    plan[`${k}Progress`]=Math.max(0,Math.min(100,Number(document.getElementById(`wp-${id}-${k}-progress`)?.value||0)));
+    const planned=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-planned')?.value||'0',10)||0);
+    const completed=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-completed')?.value||'0',10)||0);
+    plan[k + 'Planned']=planned; plan[k + 'Completed']=completed;
+    plan[k + 'Progress']=Math.max(0,Math.min(100,Number(document.getElementById('wp-' + id + '-' + k + '-progress')?.value||0)));
   }
-  plan.notes=String(document.getElementById(`wp-${id}-notes`)?.value||'').trim();
+  plan.notes=String(document.getElementById('wp-' + id + '-notes')?.value||'').trim();
   plan.updatedBy=qaAuthUser?.email || 'Local user';
   plan.updatedAt=new Date().toISOString();
   saveState();
@@ -6555,9 +6690,9 @@ async function saveCoachSelfWeeklyTrackerCard(id) {
     const planned = Math.max(0,parseInt(document.getElementById(`coach-wp-${id}-${k}-planned`)?.value||'0',10)||0);
     const completed = Math.max(0,parseInt(document.getElementById(`coach-wp-${id}-${k}-completed`)?.value||'0',10)||0);
     if (completed > planned) return showToast(`${k} completed cannot exceed its target.`,'warning');
-    plan[`${k}Planned`] = planned;
-    plan[`${k}Completed`] = completed;
-    plan[`${k}Progress`] = planned ? Math.min(100,Math.round(completed/planned*100)) : 0;
+    plan[k + 'Planned'] = planned;
+    plan[k + 'Completed'] = completed;
+    plan[k + 'Progress'] = planned ? Math.min(100,Math.round(completed/planned*100)) : 0;
   }
   plan.notes = String(document.getElementById(`coach-wp-${id}-notes`)?.value||'').trim();
   plan.updatedBy = qaAuthUser?.email || 'Coach';
@@ -6837,7 +6972,7 @@ ${renderWeeklyAuditCompliancePanel({agentNames:trackerAgentNames,admin:true})}
     <div class="flex flex-wrap items-center justify-between gap-2"><div><h4 class="text-xs font-bold text-slate-900">${selectedPlan?'Edit weekly plan':'Create / update weekly plan'}</h4><p class="text-[11px] text-slate-500">Choose a coach and week. Saving again updates the same weekly plan, so it can be maintained during the week.</p></div>${selectedPlan?'<button type="button" onclick="cancelCoachWeeklyPlanEdit()" class="text-xs text-slate-600 underline">Cancel edit</button>':''}</div>
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2"><div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${selectedCoachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">AGENT</label><select name="agentName" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${getCoachAssignedAgentNames(selectedCoachId).map(n=>`<option value="${esc(n)}" ${selectedAgent===n?'selected':''}>${esc(n)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK STARTING</label><input name="weekStart" type="date" required value="${esc(plan.weekStart||weekStart)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div></div>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-      ${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 bg-white p-3 space-y-2"><strong class="text-xs text-slate-800">${label}</strong><div class="grid grid-cols-2 gap-2"><label class="text-[10px] text-slate-500">Weekly target<input name="${k}Planned" type="number" min="0" step="1" value="${Number(plan[`${k}Planned`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed so far<input name="${k}Completed" type="number" min="0" step="1" value="${Number(qaPlanSourceCounts(plan)[k]||0)}" readonly title="Calculated from saved source records" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label></div><label class="block text-[10px] font-semibold text-slate-600">Calculated progress (%)<input name="${k}Progress" type="number" min="0" max="100" step="1" value="${Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round((qaPlanSourceCounts(plan)[k]||0)/Number(plan[`${k}Planned`]||1)*100)):0}" readonly title="Calculated from saved source records" class="mt-1 w-full rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs"/></label><div class="flex justify-between text-[10px]"><span class="text-slate-500">Entered progress</span><strong id="weekly-${k}-pct">${Number(plan[`${k}Progress`] ?? (Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0))}%</strong></div><div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-${k}-progress" class="h-full bg-indigo-600 rounded-full" style="width:${Number(plan[`${k}Progress`] ?? (Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0))}%"></div></div></div>`).join('')}
+      ${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 bg-white p-3 space-y-2"><strong class="text-xs text-slate-800">${label}</strong><div class="grid grid-cols-2 gap-2"><label class="text-[10px] text-slate-500">Weekly target<input name="${k}Planned" type="number" min="0" step="1" value="${Number(plan[k + 'Planned']||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed so far<input name="${k}Completed" type="number" min="0" step="1" value="${Number(qaPlanSourceCounts(plan)[k]||0)}" readonly title="Calculated from saved source records" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label></div><label class="block text-[10px] font-semibold text-slate-600">Calculated progress (%)<input name="${k}Progress" type="number" min="0" max="100" step="1" value="${Number(plan[k + 'Planned']||0)?Math.min(100,Math.round((qaPlanSourceCounts(plan)[k]||0)/Number(plan[k + 'Planned']||1)*100)):0}" readonly title="Calculated from saved source records" class="mt-1 w-full rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs"/></label><div class="flex justify-between text-[10px]"><span class="text-slate-500">Entered progress</span><strong id="weekly-${k}-pct">${Number(plan[k + 'Progress'] ?? (Number(plan[k + 'Planned']||0)?Math.min(100,Math.round(Number(plan[k + 'Completed']||0)/Number(plan[k + 'Planned']||1)*100)):0))}%</strong></div><div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-${k}-progress" class="h-full bg-indigo-600 rounded-full" style="width:${Number(plan[k + 'Progress'] ?? (Number(plan[k + 'Planned']||0)?Math.min(100,Math.round(Number(plan[k + 'Completed']||0)/Number(plan[k + 'Planned']||1)*100)):0))}%"></div></div></div>`).join('')}
     </div>
     <div class="rounded-lg border border-indigo-200 bg-white p-3 space-y-2"><div class="flex justify-between gap-2"><strong class="text-xs text-slate-800">Overall weekly progress</strong><strong id="weekly-total-pct" class="text-sm text-indigo-700">${progress.pct}%</strong></div><div class="h-3 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-total-progress" class="h-full bg-indigo-600 rounded-full transition-all" style="width:${progress.pct}%"></div></div><p id="weekly-total-count" class="text-[11px] text-slate-500">Source-record progress · ${progress.completed} of ${progress.planned} completed</p></div>
     <div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEKLY NOTES / BARRIERS / SUPPORT REQUIRED</label><textarea name="notes" rows="2" placeholder="Explain any gaps, blockers, workload issues, absences, system issues or support required." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${esc(plan.notes||'')}</textarea></div>
@@ -8731,10 +8866,10 @@ function qaPlanSourceCounts(plan) {
 function weeklyPlanProgress(plan) {
   const fields = ['remote','sbs','coaching'];
   const actual = qaPlanSourceCounts(plan || {});
-  const planned = fields.reduce((n,k)=>n+Math.max(0,Number(plan?.[`${k}Planned`]||0)),0);
+  const planned = fields.reduce((n,k)=>n+Math.max(0,Number(plan?.[k + 'Planned']||0)),0);
   const completed = fields.reduce((n,k)=>n+actual[k],0);
   const percentages = fields.map(k => {
-    const target = Math.max(0,Number(plan?.[`${k}Planned`]||0));
+    const target = Math.max(0,Number(plan?.[k + 'Planned']||0));
     return target ? Math.min(100,Math.round(actual[k] / target * 100)) : 0;
   });
   return { planned, completed, pct: planned ? Math.round(completed / planned * 100) : Math.round(percentages.reduce((a,b)=>a+b,0)/fields.length), actual };
@@ -8743,14 +8878,14 @@ function previewWeeklyPlanProgress() {
   const form = document.getElementById('coach-weekly-plan-form'); if (!form) return;
   const fields = ['remote','sbs','coaching']; let plannedTotal=0, completedTotal=0;
   fields.forEach(k => {
-    const planned = Math.max(0, Number(form.elements[`${k}Planned`]?.value || 0));
+    const planned = Math.max(0, Number(form.elements[k + 'Planned']?.value || 0));
     const done = Number(qaPlanSourceCounts({coachId:form.elements.coachId?.value,agentName:form.elements.agentName?.value,weekStart:form.elements.weekStart?.value})[k] || 0);
     plannedTotal += planned; completedTotal += done;
     const pct = planned ? Math.min(100,Math.round(done/planned*100)) : 0;
     const bar=document.getElementById(`weekly-${k}-progress`), label=document.getElementById(`weekly-${k}-pct`);
     if(bar) bar.style.width=pct+'%'; if(label) label.textContent=pct+'%';
-    if(form.elements[`${k}Completed`]) form.elements[`${k}Completed`].value=done;
-    if(form.elements[`${k}Progress`]) form.elements[`${k}Progress`].value=pct;
+    if(form.elements[k + 'Completed']) form.elements[k + 'Completed'].value=done;
+    if(form.elements[k + 'Progress']) form.elements[k + 'Progress'].value=pct;
   });
   const pct=plannedTotal?Math.round(completedTotal/plannedTotal*100):0;
   const bar=document.getElementById('weekly-total-progress'), label=document.getElementById('weekly-total-pct'), total=document.getElementById('weekly-total-count');
@@ -8762,7 +8897,7 @@ function refreshWeeklyPlanProgressInMemory() {
     const actual = qaPlanSourceCounts(plan);
     ['remote','sbs','coaching'].forEach(k => {
       plan[`${k}CompletedDerived`] = actual[k];
-      const target = Math.max(0,Number(plan[`${k}Planned`]||0));
+      const target = Math.max(0,Number(plan[k + 'Planned']||0));
       plan[`${k}ProgressDerived`] = target ? Math.min(100,Math.round(actual[k]/target*100)) : 0;
     });
   });
@@ -8871,5 +9006,140 @@ function deleteTeamDistributionRecord(id) {
 }
 
 </script>
+
+
+/* ===== Final coach Team Distribution parity + explicit cloud-save diagnostics =====
+   Coaches render the same Team Distribution tracker/filter interface as admins,
+   but all data collections are temporarily scoped to the signed-in coach's
+   active, visible associates. Role is restored before any user interaction. */
+(function(){
+  const _qaFullTeamDistributionRenderer = renderTeamDistribution;
+  renderTeamDistribution = function(){
+    const coachContext = (appData.config.currentUserRole === 'Coach' && typeof getActiveCoachContext === 'function') ? getActiveCoachContext() : null;
+    if (!coachContext || !coachContext.coach) return _qaFullTeamDistributionRenderer();
+    const coach = coachContext.coach;
+    const directory = typeof qaAssociateDirectory === 'function' ? qaAssociateDirectory() : [];
+    const allowedNames = new Set(directory
+      .filter(a => a.isActive !== false && a.showInTeamDistribution !== false && String(a.coachId||'') === String(coach.id))
+      .map(a => normalizeCoachIdentity(a.name)));
+    // Older workspaces may not yet have directory rows; use explicit profile assignments only.
+    if (!allowedNames.size) getProfileAssignedAgentNames(coach.id).forEach(n => allowedNames.add(normalizeCoachIdentity(n)));
+    const keepName = v => allowedNames.has(normalizeCoachIdentity(v));
+    const fields = ['teamRoster','teamAssignments','teamDistribution','teamWeeklyPlans','teamDailyTracker','coachAssignments','agentProfiles','rawEvaluations','handledTickets','ataAudits','triads','associateSchedule','teamHandledTickets'];
+    const original = {};
+    fields.forEach(k => { original[k] = appData[k]; });
+    const originalRole = appData.config.currentUserRole;
+    const originalGetContext = getActiveCoachContext;
+    try {
+      appData.teamRoster = (original.teamRoster||[]).filter(r => keepName(r.agentName||r.agent_name||r.name));
+      if (Array.isArray(original.teamDistribution)) appData.teamDistribution = original.teamDistribution.filter(r => !r.agentName || keepName(r.agentName));
+      appData.teamWeeklyPlans = (original.teamWeeklyPlans||[]).filter(r => String(r.coachId)===String(coach.id) && keepName(r.agentName));
+      appData.teamDailyTracker = (original.teamDailyTracker||[]).filter(r => String(r.coachId)===String(coach.id));
+      appData.coachAssignments = (original.coachAssignments||[]).filter(r => String(r.coachId)===String(coach.id) && keepName(r.agentName));
+      appData.agentProfiles = (original.agentProfiles||[]).filter(r => keepName(r.name||r.agentName||r.agent_name));
+      ['rawEvaluations','handledTickets','teamHandledTickets','ataAudits','triads'].forEach(k => {
+        if (Array.isArray(original[k])) appData[k] = original[k].filter(r => !((r.agentName||r.agent_name||r.auditedEmployee||r.audited_employee) || '') || keepName(r.agentName||r.agent_name||r.auditedEmployee||r.audited_employee));
+      });
+      if (Array.isArray(original.associateSchedule)) appData.associateSchedule = original.associateSchedule.filter(r => keepName(r.agentName||r.agent_name||r.name));
+      // Render the full Team Distribution implementation, not the reduced coach-only card.
+      appData.config.currentUserRole = 'Admin';
+      getActiveCoachContext = function(){ return null; };
+      _qaFullTeamDistributionRenderer();
+    } finally {
+      fields.forEach(k => { appData[k] = original[k]; });
+      appData.config.currentUserRole = originalRole;
+      getActiveCoachContext = originalGetContext;
+    }
+    // Privileged controls remain hidden even though the shared admin renderer was used.
+    const root = document.getElementById('main-content');
+    if (root) {
+      root.querySelectorAll('button,a,label').forEach(el => {
+        const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+        if (t.includes('force delete') || t.includes('delete all data') || t.includes('upload roster') || t.includes('manage coach assignments')) el.style.display='none';
+      });
+      root.querySelectorAll('input[type=file]').forEach(el => { el.disabled=true; el.closest('label')?.style && (el.closest('label').style.display='none'); });
+    }
+  };
+})();
+
+// Replace the previous best-effort sync with a verified upsert. A false result
+// now always carries the actual auth/config/RLS/schema error in sbStatus.error.
+syncCoachPlanningToSupabase = async function(silent=false){
+  const fail = (message) => {
+    sbStatus.error = String(message || 'Unknown Supabase save error');
+    try { updateSupabaseHeaderIndicator(); } catch(_) {}
+    if (!silent) showToast('Cloud save failed: ' + sbStatus.error, 'error');
+    console.error('Tempo QA cloud save failed:', sbStatus.error);
+    return false;
+  };
+  if (!sbClient) return fail('Supabase client is not initialized. Check the Supabase URL and anon key.');
+  if (!qaAuthUser) return fail('You are not signed in to Supabase. Sign out and sign in again.');
+  if (!sbConfig.autoSync) return fail('Automatic cloud sync is disabled in Supabase settings. Enable Auto Sync and save the settings.');
+  try {
+    const sessionResult = await sbClient.auth.getSession();
+    if (sessionResult?.error) throw sessionResult.error;
+    const session = sessionResult?.data?.session;
+    if (!session?.access_token) return fail('Your Supabase login session has expired. Sign out and sign in again.');
+    const email = normalizeCoachIdentity(session.user?.email || qaAuthUser.email || '');
+    const isAdmin = !!qaIsWorkspaceAdmin || appData.config.currentUserRole === 'Admin';
+    const ownCoach = (appData.teamMembers||[]).find(m => normalizeCoachIdentity(m.email)===email) || (typeof getActiveCoachContext==='function' ? getActiveCoachContext()?.coach : null);
+    if (!isAdmin && !ownCoach) return fail('Could not match your signed-in email to a coach profile. Ask the admin to verify the coach email in Team Members. Signed in as: ' + (email || '(email unavailable)'));
+    const ws = sbConfig.workspaceId || 'default';
+    const check = async (label, query) => { const result = await query; if (result?.error) throw new Error(label + ': ' + result.error.message + (result.error.code ? ' [code ' + result.error.code + ']' : '')); };
+    if (isAdmin) {
+      const profiles = (appData.teamMembers||[]).filter(m=>m.id&&m.email).map(m=>({id:String(m.id),workspace_id:ws,coach_name:String(m.name||''),coach_email:normalizeCoachIdentity(m.email),updated_at:new Date().toISOString()}));
+      if (profiles.length) await check('Saving coach profiles', sbClient.from('qa_coach_profiles').upsert(profiles,{onConflict:'workspace_id,id'}));
+      const assignments = (appData.coachAssignments||[]).filter(a=>a.coachId&&a.agentName).map(a=>({id:String(a.id||('assign-'+hashFingerprint(String(a.agentName)+'|'+String(a.coachId)))),workspace_id:ws,coach_id:String(a.coachId),agent_id:String(a.agentId||''),agent_name:String(a.agentName),updated_at:new Date().toISOString()}));
+      if (assignments.length) await check('Saving coach-to-associate assignments', sbClient.from('qa_coach_agent_assignments').upsert(assignments,{onConflict:'workspace_id,id'}));
+    }
+    const plans = (appData.teamWeeklyPlans||[]).filter(p=>isAdmin || String(p.coachId)===String(ownCoach.id)).map(p=>({
+      id:String(p.id),workspace_id:ws,coach_id:String(p.coachId),agent_name:String(p.agentName||''),week_start:String(p.weekStart||''),week_end:String(p.weekEnd||''),
+      remote_planned:Number(p.remotePlanned||0),remote_completed:Number(p.remoteCompleted||0),sbs_planned:Number(p.sbsPlanned||0),sbs_completed:Number(p.sbsCompleted||0),
+      coaching_planned:Number(p.coachingPlanned||0),coaching_completed:Number(p.coachingCompleted||0),remote_progress:Number(p.remoteProgress||0),sbs_progress:Number(p.sbsProgress||0),
+      coaching_progress:Number(p.coachingProgress||0),updated_by:String(p.updatedBy||email),notes:String(p.notes||''),created_at:p.createdAt||new Date().toISOString(),updated_at:new Date().toISOString()
+    }));
+    if (plans.length) await check('Saving weekly plans to qa_coach_weekly_plans', sbClient.from('qa_coach_weekly_plans').upsert(plans,{onConflict:'workspace_id,id'}));
+    const daily = (appData.teamDailyTracker||[]).filter(r=>isAdmin || String(r.coachId)===String(ownCoach.id)).map(r=>({
+      id:String(r.id),workspace_id:ws,coach_id:String(r.coachId),coach_name:String(r.coachName||''),entry_date:String(r.date||''),activity_type:String(r.activityType||'Remote Audit'),
+      planned_count:Number(r.plannedCount||0),completed_count:Number(r.completedCount||0),updated_by:String(r.updatedBy||email),notes:String(r.notes||''),created_at:r.createdAt||new Date().toISOString(),updated_at:new Date().toISOString()
+    }));
+    if (daily.length) await check('Saving daily tracker rows to qa_coach_daily_tracker', sbClient.from('qa_coach_daily_tracker').upsert(daily,{onConflict:'workspace_id,id'}));
+    sbStatus.error='';
+    try { updateSupabaseHeaderIndicator(); } catch(_) {}
+    if (!silent) showToast('Weekly plan and tracker updates saved to Supabase.','success');
+    return true;
+  } catch(err) {
+    return fail(err?.message || err?.details || String(err));
+  }
+};
+
+// Ensure all save paths use the same diagnostic cloud-sync routine.
+syncCoachPlanningImmediately = async function(){ clearTimeout(window._sbCoachPlanTimer); return await syncCoachPlanningToSupabase(false); };
+
+// Do not silently report local success when the cloud save fails.
+async function saveCoachWeeklyPlanCard(id){
+  const plan=(appData.teamWeeklyPlans||[]).find(x=>String(x.id)===String(id));
+  if(!plan) return showToast('Weekly tracker row was not found.','error');
+  for(const k of ['remote','sbs','coaching']){
+    const planned=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-planned')?.value||'0',10)||0);
+    const completed=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-completed')?.value||'0',10)||0);
+    plan[k + 'Planned']=planned; plan[k + 'Completed']=completed;
+    plan[k + 'Progress']=Math.max(0,Math.min(100,Number(document.getElementById('wp-' + id + '-' + k + '-progress')?.value||0)));
+  }
+  plan.notes=String(document.getElementById('wp-' + id + '-notes')?.value||'').trim();
+  plan.updatedBy=qaAuthUser?.email||'Local user'; plan.updatedAt=new Date().toISOString();
+  saveState();
+  const synced=await syncCoachPlanningToSupabase(false);
+  renderTeamDistribution();
+  if(!synced) showToast('Changes are on this device only. Cloud save failed: '+(sbStatus.error||'Unknown error'),'error');
+  return synced;
+};
+
+// Force Delete is available only to the workspace owner/admin account.
+(function(){
+  const _forceRender=renderApp;
+  renderApp=function(){ _forceRender(); if(!qaIsWorkspaceAdmin){ const root=document.getElementById('main-content'); root?.querySelectorAll('button,a').forEach(el=>{const t=(el.innerText||el.textContent||'').toLowerCase();if(t.includes('force delete')) el.style.display='none';}); } };
+})();
+
 </body>
 </html>

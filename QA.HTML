@@ -8953,8 +8953,38 @@ syncCoachPlanningToSupabase = async function(silent=false){
     if (isAdmin) {
       const profiles = (appData.teamMembers||[]).filter(m=>m.id&&m.email).map(m=>({id:String(m.id),workspace_id:ws,coach_name:String(m.name||''),coach_email:normalizeCoachIdentity(m.email),updated_at:new Date().toISOString()}));
       if (profiles.length) await check('Saving coach profiles', sbClient.from('qa_coach_profiles').upsert(profiles,{onConflict:'workspace_id,id'}));
-      const assignments = (appData.coachAssignments||[]).filter(a=>a.coachId&&a.agentName).map(a=>({id:String(a.id||('assign-'+hashFingerprint(String(a.agentName)+'|'+String(a.coachId)))),workspace_id:ws,coach_id:String(a.coachId),agent_id:String(a.agentId||''),agent_name:String(a.agentName),updated_at:new Date().toISOString()}));
-      if (assignments.length) await check('Saving coach-to-associate assignments', sbClient.from('qa_coach_agent_assignments').upsert(assignments,{onConflict:'workspace_id,id'}));
+      // The database enforces UNIQUE(workspace_id, coach_id, agent_name).
+      // Read existing rows first so we preserve their primary IDs, collapse
+      // duplicate local rows, and upsert against the actual unique constraint.
+      const assignmentRows = (appData.coachAssignments||[]).filter(a=>a.coachId&&a.agentName);
+      const existingResult = await sbClient.from('qa_coach_agent_assignments')
+        .select('id,workspace_id,coach_id,agent_id,agent_name')
+        .eq('workspace_id', ws);
+      if (existingResult?.error) throw new Error('Loading existing coach assignments: ' + existingResult.error.message + (existingResult.error.code ? ' [code ' + existingResult.error.code + ']' : ''));
+      const existingByKey = new Map();
+      (existingResult?.data||[]).forEach(row => {
+        const key = String(row.coach_id||'') + '|' + String(row.agent_name||'').trim();
+        if (!existingByKey.has(key)) existingByKey.set(key,row);
+      });
+      const uniqueAssignments = new Map();
+      assignmentRows.forEach(a => {
+        const coachId = String(a.coachId);
+        const agentName = String(a.agentName||'').trim();
+        if (!agentName) return;
+        const key = coachId + '|' + agentName;
+        const existing = existingByKey.get(key);
+        const row = {
+          id: String(existing?.id || a.id || ('assign-'+hashFingerprint(agentName+'|'+coachId))),
+          workspace_id: ws,
+          coach_id: coachId,
+          agent_id: String(a.agentId||existing?.agent_id||''),
+          agent_name: agentName,
+          updated_at: new Date().toISOString()
+        };
+        uniqueAssignments.set(key,row);
+      });
+      const assignments = Array.from(uniqueAssignments.values());
+      if (assignments.length) await check('Saving coach-to-associate assignments', sbClient.from('qa_coach_agent_assignments').upsert(assignments,{onConflict:'workspace_id,coach_id,agent_name'}));
     }
     const plans = (appData.teamWeeklyPlans||[]).filter(p=>isAdmin || String(p.coachId)===String(ownCoach.id)).map(p=>({
       id:String(p.id),workspace_id:ws,coach_id:String(p.coachId),agent_name:String(p.agentName||''),week_start:String(p.weekStart||''),week_end:String(p.weekEnd||''),

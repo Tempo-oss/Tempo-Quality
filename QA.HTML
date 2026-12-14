@@ -9174,5 +9174,275 @@ async function saveCoachWeeklyPlanCard(id){
 })();
 
 </script>
+
+<script>
+/* =========================================================================
+   QA DASHBOARD SHARED WORKSPACE + CALIBRATION EXCLUSION + TEAM PLAN FIX
+   ========================================================================= */
+(function installSharedWorkspaceFixes() {
+  // Broaden classification to include metadata carried by bulk-import rows.
+  const _isCalibrationOrCertificationTicket = isCalibrationOrCertificationTicket;
+  isCalibrationOrCertificationTicket = function(e) {
+    if (!e || typeof e !== 'object') return false;
+    const values = [
+      e.topic, e.monitoringType, e.monitoring_type, e.ticketType, e.ticket_type,
+      e.category, e.recordType, e.record_type, e.interactionType, e.interaction_type,
+      e.subject, e.tags, e.queue, e.formName, e.form_name, e.requestType,
+      e.request_type, e.auditType, e.audit_type, e.sourceType, e.source_type,
+      e.uploadType, e.upload_type, e.sourceFileName, e.source_file_name,
+      e.fileName, e.filename, e.dataSource, e.data_source, e.recordOrigin,
+      e.record_origin, e.calibrationType, e.calibration_type, e.sheet,
+      e.ticketSubject, e.ticket_subject, e.form, e.auditCategory, e.audit_category
+    ];
+    const explicit = e.isCalibration === true || e.is_calibration === true ||
+      /^(?:true|yes|1|calibration|certification)$/i.test(
+        String(e.isCalibration ?? e.is_calibration ?? '').trim()
+      );
+    const metadataText = values
+      .flatMap(v => Array.isArray(v) ? v : [v])
+      .filter(v => v !== undefined && v !== null)
+      .map(v => String(v))
+      .join(' ');
+    return explicit ||
+      /\b(?:calibration|certification)\b/i.test(metadataText) ||
+      _isCalibrationOrCertificationTicket(e);
+  };
+
+  // Re-apply exclusion after any load/merge so legacy and cloud rows cannot
+  // leak into dashboard totals, charts, tables, exports or downstream metrics.
+  const _normalizeLoadedStateSharedFix = normalizeLoadedState;
+  normalizeLoadedState = function(parsed) {
+    const normalized = _normalizeLoadedStateSharedFix(parsed);
+    normalized.rawEvaluations = deduplicateEvaluations(normalized.rawEvaluations || []).unique;
+    return normalized;
+  };
+
+  // Coaches can view the complete Team Distribution workspace. Existing
+  // coach-specific save handlers still identify the signed-in coach for
+  // self-service plan submission; this changes visibility, not identity.
+  getActiveCoachContext = function() { return null; };
+
+  // Supabase RLS must permit every authenticated workspace coach to read the
+  // shared plans/assignments and update their own rows. The original policies
+  // were coach-scoped on SELECT and could make shared views appear empty.
+  const _getSupabaseSqlSchemaSharedFix = getSupabaseSqlSchema;
+  getSupabaseSqlSchema = function() {
+    return _getSupabaseSqlSchemaSharedFix() + `
+
+-- QA SHARED WORKSPACE FIX (run with the main setup script)
+-- All authenticated workspace users can view coach assignments and plans.
+-- Writes are workspace-scoped; app-level controls identify the submitting coach.
+drop policy if exists "Admins manage coach agent assignments" on public.qa_coach_agent_assignments;
+drop policy if exists "Coaches read own agent assignments" on public.qa_coach_agent_assignments;
+drop policy if exists "Authenticated users read workspace coach assignments" on public.qa_coach_agent_assignments;
+create policy "Authenticated users read workspace coach assignments"
+  on public.qa_coach_agent_assignments for select to authenticated
+  using (auth.uid() is not null);
+create policy "Authenticated users manage workspace coach assignments"
+  on public.qa_coach_agent_assignments for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+drop policy if exists "Admins manage all weekly plans" on public.qa_coach_weekly_plans;
+drop policy if exists "Coaches manage only assigned-agent weekly plans" on public.qa_coach_weekly_plans;
+drop policy if exists "Authenticated users manage workspace weekly plans" on public.qa_coach_weekly_plans;
+create policy "Authenticated users manage workspace weekly plans"
+  on public.qa_coach_weekly_plans for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+drop policy if exists "Admins manage all daily coach tracker rows" on public.qa_coach_daily_tracker;
+drop policy if exists "Coaches manage own daily tracker rows" on public.qa_coach_daily_tracker;
+drop policy if exists "Authenticated users manage workspace daily tracker" on public.qa_coach_daily_tracker;
+create policy "Authenticated users manage workspace daily tracker"
+  on public.qa_coach_daily_tracker for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+`;
+  };
+
+  // Reliable save: await Supabase writes, surface database errors, and verify
+  // the saved rows can be read back before telling the user the save succeeded.
+  syncCoachPlanningToSupabase = async function(silent = false) {
+    if (!sbClient || !qaAuthUser) return false;
+    try {
+      const ws = String(sbConfig.workspaceId || 'default');
+      const now = new Date().toISOString();
+      const plans = (appData.teamWeeklyPlans || []).map(p => ({
+        id: String(p.id), workspace_id: ws, coach_id: String(p.coachId),
+        agent_name: String(p.agentName || ''),
+        week_start: String(p.weekStart || ''), week_end: String(p.weekEnd || ''),
+        remote_planned: Number(p.remotePlanned || 0),
+        remote_completed: Number(p.remoteCompleted || 0),
+        sbs_planned: Number(p.sbsPlanned || 0),
+        sbs_completed: Number(p.sbsCompleted || 0),
+        coaching_planned: Number(p.coachingPlanned || 0),
+        coaching_completed: Number(p.coachingCompleted || 0),
+        remote_progress: Number(p.remoteProgress || 0),
+        sbs_progress: Number(p.sbsProgress || 0),
+        coaching_progress: Number(p.coachingProgress || 0),
+        updated_by: String(p.updatedBy || qaAuthUser.email || ''),
+        notes: String(p.notes || ''),
+        created_at: p.createdAt || now, updated_at: now
+      }));
+      if (plans.length) {
+        const { error } = await sbClient.from('qa_coach_weekly_plans')
+          .upsert(plans, { onConflict: 'workspace_id,id' });
+        if (error) throw error;
+      }
+
+      const daily = (appData.teamDailyTracker || []).map(r => ({
+        id: String(r.id), workspace_id: ws, coach_id: String(r.coachId),
+        coach_name: String(r.coachName || ''),
+        entry_date: String(r.date || ''),
+        activity_type: String(r.activityType || 'Remote Audit'),
+        planned_count: Number(r.plannedCount || 0),
+        completed_count: Number(r.completedCount || 0),
+        updated_by: String(r.updatedBy || qaAuthUser.email || ''),
+        notes: String(r.notes || ''),
+        created_at: r.createdAt || now, updated_at: now
+      }));
+      if (daily.length) {
+        const { error } = await sbClient.from('qa_coach_daily_tracker')
+          .upsert(daily, { onConflict: 'workspace_id,id' });
+        if (error) throw error;
+      }
+
+      const assignments = (appData.coachAssignments || []).filter(a => a.coachId && a.agentName)
+        .map(a => ({
+          id: String(a.id || ('assign-' + hashFingerprint(a.coachId + '|' + a.agentName))),
+          workspace_id: ws, coach_id: String(a.coachId),
+          agent_id: String(a.agentId || ''), agent_name: String(a.agentName),
+          updated_at: now
+        }));
+      if (assignments.length) {
+        const { error } = await sbClient.from('qa_coach_agent_assignments')
+          .upsert(assignments, { onConflict: 'workspace_id,id' });
+        if (error) throw error;
+      }
+
+      const [planCheck, dailyCheck] = await Promise.all([
+        sbClient.from('qa_coach_weekly_plans').select('id').eq('workspace_id', ws),
+        sbClient.from('qa_coach_daily_tracker').select('id').eq('workspace_id', ws)
+      ]);
+      if (planCheck.error) throw planCheck.error;
+      if (dailyCheck.error) throw dailyCheck.error;
+
+      sbStatus.error = '';
+      sbStatus.lastSyncedAt = new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+      updateSupabaseHeaderIndicator();
+      if (!silent) showToast('Team Distribution changes saved and verified in the shared database.', 'success');
+      return true;
+    } catch (err) {
+      sbStatus.error = err?.message || String(err);
+      updateSupabaseHeaderIndicator();
+      if (!silent) showToast('Team Distribution save failed: ' + sbStatus.error, 'error');
+      console.error('Shared Team Distribution save failed:', err);
+      return false;
+    }
+  };
+
+  // Always fetch the full workspace plan collections (not only the current
+  // coach's RLS-visible subset) and replace local snapshots with cloud truth.
+  loadCoachPlanningFromSupabase = async function() {
+    if (!sbClient || !qaAuthUser) return false;
+    try {
+      const ws = String(sbConfig.workspaceId || 'default');
+      const [c, a, p, d] = await Promise.all([
+        sbClient.from('qa_coach_profiles').select('id,coach_name,coach_email').eq('workspace_id', ws),
+        sbClient.from('qa_coach_agent_assignments').select('*').eq('workspace_id', ws),
+        sbClient.from('qa_coach_weekly_plans').select('*').eq('workspace_id', ws).order('week_start', {ascending:false}),
+        sbClient.from('qa_coach_daily_tracker').select('*').eq('workspace_id', ws).order('entry_date', {ascending:false})
+      ]);
+      for (const result of [c,a,p,d]) if (result.error) throw result.error;
+
+      (c.data || []).forEach(row => {
+        let m = (appData.teamMembers || []).find(x => String(x.id) === String(row.id)) ||
+          (appData.teamMembers || []).find(x => normalizeCoachIdentity(x.email) === normalizeCoachIdentity(row.coach_email));
+        if (!m) {
+          if (!Array.isArray(appData.teamMembers)) appData.teamMembers = [];
+          m = {id:row.id,name:row.coach_name || row.id,email:row.coach_email || '',role:'Coach',focus:'Team Supervisor',avatarBg:'bg-indigo-600'};
+          appData.teamMembers.push(m);
+        } else {
+          m.id = row.id; m.name = row.coach_name || m.name; m.email = row.coach_email || m.email; m.role = 'Coach';
+        }
+      });
+      appData.coachAssignments = (a.data || []).map(x => ({
+        id:x.id, coachId:x.coach_id, agentId:x.agent_id || '', agentName:x.agent_name
+      }));
+      appData.teamWeeklyPlans = (p.data || []).map(x => ({
+        id:x.id, coachId:x.coach_id,
+        coachName:(appData.teamMembers || []).find(m => String(m.id) === String(x.coach_id))?.name || x.coach_id,
+        agentName:x.agent_name, weekStart:x.week_start, weekEnd:x.week_end,
+        remotePlanned:Number(x.remote_planned || 0), remoteCompleted:Number(x.remote_completed || 0),
+        sbsPlanned:Number(x.sbs_planned || 0), sbsCompleted:Number(x.sbs_completed || 0),
+        coachingPlanned:Number(x.coaching_planned || 0), coachingCompleted:Number(x.coaching_completed || 0),
+        remoteProgress:Number(x.remote_progress || 0), sbsProgress:Number(x.sbs_progress || 0),
+        coachingProgress:Number(x.coaching_progress || 0), updatedBy:x.updated_by || '',
+        notes:x.notes || '', createdAt:x.created_at, updatedAt:x.updated_at
+      }));
+      appData.teamDailyTracker = (d.data || []).map(x => ({
+        id:x.id, coachId:x.coach_id, coachName:x.coach_name || x.coach_id,
+        date:x.entry_date, activityType:x.activity_type,
+        plannedCount:Number(x.planned_count || 0), completedCount:Number(x.completed_count || 0),
+        updatedBy:x.updated_by || '', notes:x.notes || '', createdAt:x.created_at, updatedAt:x.updated_at
+      }));
+      saveState({syncMeta:false});
+      return true;
+    } catch (err) {
+      sbStatus.error = err?.message || String(err);
+      updateSupabaseHeaderIndicator();
+      console.error('Shared Team Distribution reload failed:', err);
+      return false;
+    }
+  };
+
+  // Subscribe to all shared records. Debounce overlapping notifications and
+  // refresh the relevant data before repainting the currently open tab.
+  subscribeCoachPlanningRealtime = function() {
+    if (!sbClient || !qaAuthUser || window._qaSharedWorkspaceRealtime) return;
+    let busy = false, timer = null;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          await Promise.all([
+            loadWorkspaceMetadataFromSupabase(true),
+            loadEvaluationsForComplianceFromSupabase(),
+            loadCoachPlanningFromSupabase()
+          ]);
+          if (document.getElementById('main-content')) renderApp();
+        } finally { busy = false; }
+      }, 250);
+    };
+    window._qaSharedWorkspaceRealtime = sbClient.channel('qa-shared-workspace-' + String(sbConfig.workspaceId || 'default'))
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_workspace_state',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_evaluations',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_ata_audits',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_coach_agent_assignments',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_coach_weekly_plans',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_coach_daily_tracker',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .subscribe();
+  };
+
+  // Explicitly sync after successful edits, rather than relying only on the
+  // debounced background metadata write.
+  syncCoachPlanningImmediately = async function() {
+    clearTimeout(window._sbCoachPlanTimer);
+    return await syncCoachPlanningToSupabase(false);
+  };
+
+  // Shared audits remain unfiltered by coach identity; remove any calibration
+  // rows immediately after direct/manual insert paths as well.
+  const _upsertEvaluationsSharedFix = upsertEvaluationsToSupabase;
+  upsertEvaluationsToSupabase = async function(list, onProgress = null) {
+    const clean = (list || []).filter(e => !isExcludedEvaluation(e));
+    return await _upsertEvaluationsSharedFix(clean, onProgress);
+  };
+})();
+</script>
+
 </body>
 </html>

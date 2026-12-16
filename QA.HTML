@@ -10,143 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <!-- Tailwind CSS -->
-<script src="https://cdn.tailwindcss.com">
-
-/* =========================================================================
-   FINAL FIX: WEEKLY PLAN HYDRATION + SHARED QA DASHBOARD
-   Reads are independent of Auto Sync. Supabase RLS remains the security
-   boundary for coach-owned planning records and authenticated workspace data.
-   ========================================================================= */
-
-// Legacy coach accounts can access the shared QA Dashboard. Managed users
-// continue to require the administrator-assigned qa-dashboard tab permission.
-const _qaAllowedTabsBeforeSharedDashboardFix = getAllowedTabsForCurrentUser;
-getAllowedTabsForCurrentUser = function() {
-  const tabs = _qaAllowedTabsBeforeSharedDashboardFix();
-  if (appData.config.currentUserRole === 'Coach' &&
-      !(appData.accessUsers || []).some(x =>
-        normalizeCoachIdentity(x.user_email || x.email) ===
-        normalizeCoachIdentity(qaAuthUser?.email || '')
-      ) && !tabs.includes('qa-dashboard')) {
-    return [...tabs, 'qa-dashboard'];
-  }
-  return tabs;
-};
-
-// The earlier loader used a single PostgREST request, which can be capped at
-// 1,000 rows. Re-read weekly plans in pages after the coach directory and
-// tracker metadata have been hydrated. Keep the DB column -> app field mapping
-// explicit and persist the hydrated collection locally.
-const _qaLoadCoachPlanningBeforePagedHydration = loadCoachPlanningFromSupabase;
-loadCoachPlanningFromSupabase = async function() {
-  const baseOk = await _qaLoadCoachPlanningBeforePagedHydration();
-  if (!baseOk || !sbClient || !qaAuthUser) return false;
-
-  try {
-    const ws = sbConfig.workspaceId || 'default';
-    const rows = [];
-    let from = 0;
-    while (true) {
-      const { data, error } = await sbClient
-        .from('qa_coach_weekly_plans')
-        .select('*')
-        .eq('workspace_id', ws)
-        .order('week_start', { ascending: false })
-        .range(from, from + SUPABASE_FETCH_PAGE - 1);
-
-      if (error) throw error;
-      const page = data || [];
-      rows.push(...page);
-      if (page.length < SUPABASE_FETCH_PAGE) break;
-      from += SUPABASE_FETCH_PAGE;
-      await yieldToMain();
-    }
-
-    const coachName = id =>
-      (appData.teamMembers || []).find(m => String(m.id) === String(id))?.name ||
-      String(id || '');
-
-    appData.teamWeeklyPlans = rows.map(row => ({
-      id: String(row.id),
-      coachId: String(row.coach_id || ''),
-      coachName: coachName(row.coach_id),
-      agentName: String(row.agent_name || ''),
-      weekStart: String(row.week_start || ''),
-      weekEnd: String(row.week_end || ''),
-      remotePlanned: Number(row.remote_planned || 0),
-      remoteCompleted: Number(row.remote_completed || 0),
-      sbsPlanned: Number(row.sbs_planned || 0),
-      sbsCompleted: Number(row.sbs_completed || 0),
-      coachingPlanned: Number(row.coaching_planned || 0),
-      coachingCompleted: Number(row.coaching_completed || 0),
-      remoteProgress: Number(row.remote_progress || 0),
-      sbsProgress: Number(row.sbs_progress || 0),
-      coachingProgress: Number(row.coaching_progress || 0),
-      updatedBy: String(row.updated_by || ''),
-      notes: String(row.notes || ''),
-      createdAt: row.created_at || '',
-      updatedAt: row.updated_at || ''
-    }));
-
-    saveState({ syncMeta: false });
-    return true;
-  } catch (err) {
-    sbStatus.error = err?.message || 'Weekly plans could not be reloaded from Supabase.';
-    updateSupabaseHeaderIndicator();
-    console.error('Weekly plan hydration failed:', err);
-    return false;
-  }
-};
-
-// Auto Sync controls writes, not reads. Always hydrate the shared QA audit
-// dataset and the caller's RLS-authorized weekly plans after authentication,
-// including when Auto Sync is disabled.
-const _qaStartWorkspaceBeforeReadFix = startAuthenticatedWorkspace;
-startAuthenticatedWorkspace = async function() {
-  await _qaStartWorkspaceBeforeReadFix();
-  if (!sbClient || !qaAuthUser) return;
-
-  try {
-    if (!sbConfig.autoSync) {
-      await resolveSupabaseWorkspaceRole();
-
-      if (qaIsWorkspaceAdmin) {
-        const loaded = await pullAllDataFromSupabase(true);
-        if (!loaded) throw new Error(sbStatus.error || 'Could not load the shared QA workspace.');
-      } else {
-        const metadataLoaded = await loadWorkspaceMetadataFromSupabase(true);
-        if (!metadataLoaded) throw new Error(sbStatus.error || 'Could not load workspace metadata.');
-        const auditsLoaded = await loadEvaluationsForComplianceFromSupabase();
-        if (!auditsLoaded) throw new Error('Could not load shared QA evaluations.');
-      }
-
-      const plansLoaded = await loadCoachPlanningFromSupabase();
-      if (!plansLoaded) throw new Error(sbStatus.error || 'Could not reload weekly plans.');
-      if (qaIsWorkspaceAdmin) await refreshManagedAccessUsers();
-    }
-
-    // Keep the dashboard dataset current for every authorized account.
-    if (typeof subscribeCoachPlanningRealtime === 'function') {
-      subscribeCoachPlanningRealtime();
-    }
-    saveState({ syncMeta: false });
-    if (uiState.activeNav === 'qa-dashboard') renderApp();
-  } catch (err) {
-    console.error('Post-login shared data hydration failed:', err);
-    showToast('Some shared workspace data could not be loaded: ' + (err.message || err), 'error');
-  }
-};
-
-// The QA Dashboard is a workspace-wide analytics view. Do not append the
-// coach-scoped weekly progress card to it; weekly planning remains in the
-// coach/team planning views and keeps its own RLS/ownership rules.
-if (typeof _qaDashboardWithWeeklyProgress === 'function') {
-  renderQaDashboard = function() {
-    return _qaDashboardWithWeeklyProgress();
-  };
-}
-
-</script>
+<script src="https://cdn.tailwindcss.com"></script>
 <script>
 if (window.tailwind) {
 tailwind.config = {
@@ -237,11 +101,6 @@ fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
 </div>
 </div>
 <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
-<!-- Force Delete All Data Button -->
-<button onclick="openForceDeleteModal()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-xs font-bold transition-colors" title="Force Delete All Entered Data">
-<i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-<span class="hidden sm:inline">Force Delete</span>
-</button>
 <!-- Supabase Cloud Status & Quick Modal Trigger -->
 <button id="supabase-header-btn" onclick="openSupabaseModal()" class="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors" title="Configure Supabase Cloud Sync">
 <span id="supabase-status-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
@@ -277,17 +136,103 @@ const PARSE_CHUNK_SIZE = 1000;
 const SUPABASE_BATCH_SIZE = 500;
 const SUPABASE_FETCH_PAGE = 1000;
 const CHART_COLORS = ['#4f46e5', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#ec4899', '#14b8a6'];
-const EXCLUDED_PEOPLE = ['heba elsobky', 'mohamed halim'];
+const EXCLUDED_PEOPLE = ['mohamed mounir', 'mohamed halim', 'heba el sobky', 'heba elsobky'];
+const QA_DASHBOARD_EXCLUDED_AGENTS = EXCLUDED_PEOPLE;
+const ATA_FIXED_AUDITOR = 'Mohamed Mounir';
+const DEFAULT_TRIAD_SCORECARD_ATTRIBUTES = [
+  {
+    id: 'prepared',
+    title: 'Was the coach well prepared? Was the conversation well structured and organized?',
+    description: 'Did the coach prepare all the points and examples before the session? Structuring the conversation in an easy way to understand, while keeping in mind the coachee level of experience.',
+    weight: 15
+  },
+  {
+    id: 'opening',
+    title: 'Did the coach correctly open the conversation?',
+    description: 'Ice breaker, and friendly/professional attitude.',
+    weight: 5
+  },
+  {
+    id: 'self_assessment',
+    title: 'Did the coach give the coachee the opportunity to express themselves and their areas of improvement?',
+    description: 'Did the coach ask twice "What went well"? The coach should demonstrate active listening, brainstorm alternatives with the coachee, and ask what could have been done differently.',
+    weight: 25
+  },
+  {
+    id: 'empowerment',
+    title: 'Did the coach empower the agent during the coaching?',
+    description: 'Did the coach build accountability, assign a follow-up task for the next 1:1, and relate the numbers to actions the coachee can take for improvement?',
+    weight: 15
+  },
+  {
+    id: 'customer_perspective',
+    title: 'Did the coach tackle the agent performance from the customer perspective?',
+    description: 'Advice should put the customer at the center, not only the individual numbers or business needs. Leaders should connect small acts to the broader member experience.',
+    weight: 15
+  },
+  {
+    id: 'summary_support',
+    title: 'Did the coach summarize the conversation and offer support?',
+    description: 'Did the coach include required actions, current status, expected performance, and guidance on how the coachee can improve?',
+    weight: 10
+  },
+  {
+    id: 'control',
+    title: 'Did the coach take control of the conversation, while keeping it a two way discussion?',
+    description: 'Maintaining the session in control while keeping it interactive and balanced.',
+    weight: 10
+  },
+  {
+    id: 'tone',
+    title: 'Was the coach tone of voice firm and friendly?',
+    description: 'Keeping a friendly, yet professional, tone of voice throughout the whole session.',
+    weight: 5
+  }
+];
 // Yield execution back to browser main thread during 10k row loops
 const yieldToMain = () => new Promise((resolve) => setTimeout(resolve, 0));
+function normalizeExcludedName(val) {
+return String(val || '')
+  .toLowerCase()
+  .replace(/[^a-z0-9\s]/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim();
+}
 function isExcludedPerson(val) {
-const norm = String(val || '')
-.toLowerCase()
-.replace(/[^a-z0-9\s]/g, ' ')
-.replace(/\s+/g, ' ')
-.trim();
+const norm = normalizeExcludedName(val);
 if (!norm) return false;
 return EXCLUDED_PEOPLE.some((ex) => norm.includes(ex));
+}
+function isQaDashboardExcludedAgent(agentName) {
+const norm = normalizeExcludedName(agentName);
+if (!norm) return false;
+return QA_DASHBOARD_EXCLUDED_AGENTS.some((name) => norm === name);
+}
+function getCoachDirectory() {
+const rows = Array.isArray(appData?.teamMembers) ? appData.teamMembers : [];
+const map = new Map();
+rows.forEach((member) => {
+  if (String(member?.role || '') !== 'Coach') return;
+  const id = String(member?.id || '').trim();
+  if (!id) return;
+  map.set(id, {
+    ...member,
+    id,
+    name: String(member?.name || id).trim() || id,
+    email: String(member?.email || '').trim(),
+    role: 'Coach'
+  });
+});
+return Array.from(map.values()).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+function findCoachDirectoryEntry(value = '') {
+const key = normalizeExcludedName(value);
+if (!key) return null;
+return getCoachDirectory().find((coach) =>
+  normalizeExcludedName(coach.id) === key ||
+  normalizeExcludedName(coach.name) === key ||
+  normalizeExcludedName(coach.email) === key
+) || null;
 }
 // Exclude calibration and certification tickets from all QA audit reporting,
 // coach audit targets, SBS totals, imports, and Supabase hydration.
@@ -587,6 +532,8 @@ handledTickets: [],
 ataAudits: [],
 kpis,
 triads: [],
+	triadScorecards: [],
+	triadScorecardAttributes: DEFAULT_TRIAD_SCORECARD_ATTRIBUTES.map((item, index) => ({ ...item, sortOrder: index + 1, isActive: true })),
 agentGroups: [],
 agentProfiles: [],
 accessUsers: []
@@ -619,10 +566,73 @@ handledTickets: Array.isArray(parsed.handledTickets) ? parsed.handledTickets : [
 ataAudits: dedupedAta,
 kpis: Array.isArray(parsed.kpis) && parsed.kpis.length ? parsed.kpis : defaults.kpis,
 triads: Array.isArray(parsed.triads) ? parsed.triads : [],
+	triadScorecards: Array.isArray(parsed.triadScorecards) ? parsed.triadScorecards : [],
+	triadScorecardAttributes: Array.isArray(parsed.triadScorecardAttributes) && parsed.triadScorecardAttributes.length ? parsed.triadScorecardAttributes : defaults.triadScorecardAttributes,
 agentGroups: Array.isArray(parsed.agentGroups) ? parsed.agentGroups : [],
 agentProfiles: Array.isArray(parsed.agentProfiles) ? parsed.agentProfiles : [],
 accessUsers: Array.isArray(parsed.accessUsers) ? parsed.accessUsers : []
 };
+}
+function getTriadScorecardAttributes() {
+const rows = Array.isArray(appData?.triadScorecardAttributes) ? appData.triadScorecardAttributes : [];
+const normalized = rows
+  .filter((item) => item && item.isActive !== false)
+  .map((item, index) => ({
+    id: String(item.id || `triad-attr-${index + 1}`),
+    title: String(item.title || item.evaluation || '').trim(),
+    description: String(item.description || '').trim(),
+    weight: Number(item.weight || 0),
+    sortOrder: Number(item.sortOrder || item.sort_order || index + 1),
+    isActive: item.isActive !== false
+  }))
+  .filter((item) => item.title);
+if (normalized.length) return normalized.sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0));
+return DEFAULT_TRIAD_SCORECARD_ATTRIBUTES.map((item, index) => ({ ...item, sortOrder: index + 1, isActive: true }));
+}
+async function loadTriadScorecardAttributesFromSupabase(silent = true) {
+if (!sbClient || !qaAuthUser) return false;
+try {
+  const ws = sbConfig.workspaceId || 'default';
+  const { data, error } = await sbClient
+    .from('qa_triad_scorecard_attributes')
+    .select('id,evaluation,description,weight,sort_order,is_active')
+    .eq('workspace_id', ws)
+    .order('sort_order', { ascending: true });
+  if (error) throw error;
+  if (Array.isArray(data) && data.length) {
+    appData.triadScorecardAttributes = data.map((row, index) => ({
+      id: String(row.id || `triad-attr-${index + 1}`),
+      title: String(row.evaluation || '').trim(),
+      evaluation: String(row.evaluation || '').trim(),
+      description: String(row.description || '').trim(),
+      weight: Number(row.weight || 0),
+      sortOrder: Number(row.sort_order || index + 1),
+      isActive: row.is_active !== false
+    }));
+  } else {
+    appData.triadScorecardAttributes = DEFAULT_TRIAD_SCORECARD_ATTRIBUTES.map((item, index) => ({ ...item, evaluation: item.title, sortOrder: index + 1, isActive: true }));
+  }
+  saveState({ syncMeta: false });
+  window._triadScorecardAttributesLoadedWorkspace = ws;
+  window._triadScorecardAttributesLoadFailedWorkspace = '';
+  return true;
+} catch (err) {
+  console.warn('Could not load triad scorecard attributes from Supabase:', err);
+  window._triadScorecardAttributesLoadFailedWorkspace = sbConfig.workspaceId || 'default';
+  if (!silent) showToast('Could not load triad scorecard attributes: ' + (err.message || err), 'warning');
+  return false;
+}
+}
+function ensureTriadScorecardAttributesLoaded() {
+if (!sbClient || !qaAuthUser) return;
+const ws = sbConfig.workspaceId || 'default';
+if (window._triadScorecardAttributesLoadedWorkspace === ws || window._triadScorecardAttributesLoadFailedWorkspace === ws || window._triadScorecardAttributesLoading) return;
+window._triadScorecardAttributesLoading = true;
+loadTriadScorecardAttributesFromSupabase(true).finally(() => {
+  window._triadScorecardAttributesLoading = false;
+  if (uiState.activeNav?.startsWith('triad-')) renderIndividualTriads(uiState.activeNav.replace('triad-', ''));
+  if (uiState.activeNav === 'triad-audit-admin') renderAdminTriadAuditView();
+});
 }
 // -------------------------------------------------------------------------
 // IndexedDB High-Capacity Persistence (Supports 10,000+ rows locally)
@@ -1155,7 +1165,7 @@ async function syncCoachPlanningToSupabase(silent = false) {
     const email = normalizeCoachIdentity(qaAuthUser.email);
     const isAdmin = appData.config.currentUserRole === 'Admin';
     if (isAdmin) {
-      const profiles = (appData.teamMembers || []).filter(m => m.id && m.email).map(m => ({
+      const profiles = getCoachDirectory().filter(m => m.id && m.email).map(m => ({
         id: String(m.id), workspace_id: sbConfig.workspaceId, coach_name: String(m.name || ''),
         coach_email: normalizeCoachIdentity(m.email), updated_at: new Date().toISOString()
       }));
@@ -1172,7 +1182,7 @@ async function syncCoachPlanningToSupabase(silent = false) {
       const ar = await sbClient.from('qa_coach_agent_assignments').upsert(assignments, {onConflict:'workspace_id,id'});
       if (ar.error) throw ar.error;
     }
-    const ownCoach = (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.email) === email);
+    const ownCoach = findCoachDirectoryEntry(email);
     const plans = (appData.teamWeeklyPlans || []).filter(p => isAdmin || (ownCoach && p.coachId === ownCoach.id)).map(p => ({
       id: String(p.id), workspace_id: sbConfig.workspaceId, coach_id: String(p.coachId),
       agent_name: String(p.agentName || ''), week_start: String(p.weekStart || ''),
@@ -1484,8 +1494,26 @@ showToast('Error syncing ATA audits: ' + resAta.error, 'error');
 return false;
 }
 }
+	if (Array.isArray(appData.kpis) && appData.kpis.some((k) => k.actual !== '' && k.actual !== null && k.actual !== undefined)) {
+	if (onStatus) onStatus('Uploading KPI submissions...');
+	const ok = await upsertKpisToSupabase(appData.kpis, true);
+	if (!ok) {
+	showToast('Error syncing KPI submissions to Supabase.', 'error');
+	return false;
+	}
+	}
+	if (Array.isArray(appData.triadScorecards) && appData.triadScorecards.length > 0) {
+	if (onStatus) onStatus(`Uploading Triad Scorecards: ${appData.triadScorecards.length.toLocaleString()}...`);
+	for (const scorecard of appData.triadScorecards) {
+	const ok = await upsertTriadScorecardToSupabase(scorecard, true);
+	if (!ok) {
+	showToast('Error syncing Triad scorecards to Supabase.', 'error');
+	return false;
+	}
+	}
+	}
 if (onStatus) onStatus('All local data synced to Supabase!');
-showToast(`Synced ${appData.rawEvaluations.length.toLocaleString()} evaluations & ${appData.ataAudits.length.toLocaleString()} ATA records to Supabase!`);
+	showToast(`Synced ${appData.rawEvaluations.length.toLocaleString()} evaluations, ${appData.ataAudits.length.toLocaleString()} ATA records, ${(appData.kpis || []).filter(k => k.actual !== '' && k.actual !== null && k.actual !== undefined).length.toLocaleString()} KPI submissions, and ${(appData.triadScorecards || []).length.toLocaleString()} Triad scorecards to Supabase!`);
 return true;
 }
 // Paginated Pull from Supabase (Fetches all 10,000+ rows across 1,000-row PostgREST pages)
@@ -1560,6 +1588,9 @@ ataAudits: ataCheck.unique.length ? ataCheck.unique : (appData.ataAudits || [])
 const localHadProfiles = (appData.agentProfiles || []).length > 0 || (appData.coachAssignments || []).length > 0;
 const cloudProfileCount = Array.isArray(cloudPayload.agentProfiles) ? cloudPayload.agentProfiles.length : 0;
 appData = merged;
+	await loadKpiSubmissionsFromSupabase(true);
+	await loadTriadScorecardAttributesFromSupabase(true);
+	await loadTriadScorecardsFromSupabase(true);
 saveState({ syncMeta: false });
 // Admin recovery: if local browser storage had records missing from cloud metadata, restore the merged copy.
 if (qaIsWorkspaceAdmin && localHadProfiles && sbClient && sbConfig.autoSync &&
@@ -1916,6 +1947,69 @@ function setTabFilter(tabKey, field, value) {
 const f = getTabFilter(tabKey);
 f[field] = value;
 }
+function getCalibrationSelection(tabKey) {
+const list = getTabFilter(tabKey).calSelectedIds;
+return Array.isArray(list) ? list.map(String) : [];
+}
+function setCalibrationSelection(tabKey, ids) {
+setTabFilter(tabKey, 'calSelectedIds', Array.from(new Set((ids || []).map(String))));
+}
+function toggleCalibrationSelection(program, sessionId, checked) {
+const tabKey = 'cal-' + program;
+const selected = new Set(getCalibrationSelection(tabKey));
+if (checked) selected.add(String(sessionId));
+else selected.delete(String(sessionId));
+setCalibrationSelection(tabKey, Array.from(selected));
+renderCalibration(program);
+}
+function toggleCalibrationSelectionForVisible(program, checked) {
+const tabKey = 'cal-' + program;
+const f = getTabFilter(tabKey);
+const visibleIds = (appData.calibrations || [])
+  .filter((c) => c.program === program)
+  .filter((c) => {
+    const w = c.week || getIsoWeek(c.date);
+    if (f.year !== 'All' && c.year !== Number(f.year)) return false;
+    if (f.calWeek && f.calWeek !== 'All' && w !== f.calWeek) return false;
+    if (program === 'Wins' && f.calType && f.calType !== 'All' && (c.calibrationType || 'Unclassified') !== f.calType) return false;
+    if (!matchesDateRange(c.date, f.dateStart, f.dateEnd)) return false;
+    return true;
+  })
+  .map((c) => String(c.id));
+setCalibrationSelection(tabKey, checked ? visibleIds : []);
+renderCalibration(program);
+}
+async function deleteSelectedCalibrations(program) {
+const tabKey = 'cal-' + program;
+const selectedIds = getCalibrationSelection(tabKey);
+if (!selectedIds.length) return showToast('Select at least one calibration session first.', 'warning');
+if (!confirm(`Delete ${selectedIds.length} selected ${program} calibration session${selectedIds.length === 1 ? '' : 's'}?`)) return;
+const idSet = new Set(selectedIds.map(String));
+appData.calibrations = (appData.calibrations || []).filter((c) => !idSet.has(String(c.id)));
+const filterState = getTabFilter(tabKey);
+if (filterState.calSelectedId && idSet.has(String(filterState.calSelectedId))) setTabFilter(tabKey, 'calSelectedId', '');
+setCalibrationSelection(tabKey, []);
+saveState();
+let cloudDeleted = 0;
+let cloudError = '';
+if (sbClient && qaAuthUser) {
+  const { error, count } = await sbClient
+    .from('qa_calibrations')
+    .delete({ count: 'exact' })
+    .eq('workspace_id', sbConfig.workspaceId || 'default')
+    .in('id', selectedIds);
+  if (error) cloudError = error.message || 'Bulk delete failed';
+  else cloudDeleted = Number(count || 0);
+}
+renderCalibration(program);
+if (cloudError) {
+  showToast(`Deleted ${selectedIds.length} locally, but cloud delete failed: ${cloudError}`, 'warning');
+} else if (sbClient && qaAuthUser) {
+  showToast(`Deleted ${selectedIds.length} calibration session${selectedIds.length === 1 ? '' : 's'} from Supabase${cloudDeleted ? ` (${cloudDeleted} row${cloudDeleted === 1 ? '' : 's'})` : ''}.`);
+} else {
+  showToast(`Deleted ${selectedIds.length} calibration session${selectedIds.length === 1 ? '' : 's'} locally.`);
+}
+}
 const chartInstances = {};
 // =========================================================================
 // 2. UTILITIES (MOJIBAKE, DATES, WEEK, SCORING, CHARTS, CLIPBOARD)
@@ -2193,7 +2287,8 @@ ctx.restore();
 };
 function calculateAtaAlignment(numAttributes, errorType) {
 const n = Number(numAttributes);
-if (!n || !errorType) return { score: null, flagged: false, label: 'Pending Input' };
+if (!Number.isFinite(n) || n < 0 || !errorType) return { score: null, flagged: false, label: 'Pending Input' };
+if (n === 0 && errorType === 'N/A') return { score: 100, flagged: false, label: '100% (N/A)' };
 if (n === 1 && errorType === 'Highlight') return { score: 90, flagged: false, label: '90% (1 Highlight)' };
 if (n === 2 && errorType === 'Highlight') return { score: 80, flagged: false, label: '80% (2 Highlights)' };
 if (n > 2 && errorType === 'Critical Error') return { score: 0, flagged: false, label: '0% (>2 Critical Errors)' };
@@ -2284,18 +2379,25 @@ showToast(`Switched to ${appData.config.currentUserRole} Mode`);
 }
 function navigateTo(navId) {
 const allowed = getAllowedTabsForCurrentUser();
-// QA Handled Tickets is shared with every authenticated workspace user.
-const permitted = appData.config.currentUserRole === 'Admin' || navId === 'handled-tickets' || allowed.includes(navId) || (navId.startsWith('kpi-') && allowed.includes('kpi'));
+const permitted = canAccessNavItem(navId, allowed);
 if (!permitted) { showToast('You do not have permission to access this section.', 'error'); return; }
 uiState.activeNav = navId;
 toggleMobileSidebar(false);
 renderApp();
 }
 function getPageTitle() {
+if (uiState.activeNav === 'triad-audit-admin') {
+return 'Admin Triad Audit – Coach Scorecards';
+}
 if (uiState.activeNav.startsWith('kpi-')) {
 const id = uiState.activeNav.replace('kpi-', '');
 const m = appData.teamMembers.find((x) => x.id === id);
-return `${m ? m.name : 'Member'} – KPIs & Triads`;
+return `${m ? m.name : 'Member'} – KPIs`;
+}
+if (uiState.activeNav.startsWith('triad-')) {
+const id = uiState.activeNav.replace('triad-', '');
+const m = appData.teamMembers.find((x) => x.id === id);
+return `${m ? m.name : 'Member'} – Triads`;
 }
 const titles = {
 overview: 'Main QA Overview Dashboard',
@@ -2306,6 +2408,7 @@ ata: 'ATA – Audit & Performance Tracker',
 'wins-calibration': 'Wins – Bi-Weekly Calibration Tracker',
 'team-distribution': 'Team Distribution – Quarterly Planner',
 profiles: 'Individual Performance Profiles (360°)',
+  'triad-audit-admin': 'Admin Triad Audit – Coach Scorecards',
 reports: 'Reports & Executive PDF/Excel Exports',
 tasks: 'Tasks & Automated Compliance',
 settings: 'Settings, Bulk Storage & Supabase Admin'
@@ -2369,7 +2472,7 @@ return alerts;
 const ACCESS_TAB_OPTIONS = [
   ['overview','Home – QA Overview'],['qa-dashboard','QA Dashboard'],['ata','ATA Audit Tracker'],
   ['handled-tickets','QA Handled Tickets'],['mx-calibration','MX Calibration'],['wins-calibration','Wins Calibration'],
-  ['team-distribution','Team Distribution'],['profiles','Performance Profiles'],['kpi','KPIs & Triads'],
+  ['team-distribution','Team Distribution'],['profiles','Performance Profiles'],['kpi','KPIs'],['triads','Triads'],['triad-audit-admin','Admin Triad Audit'],
   ['reports','Reports & Exports'],['tasks','Tasks & Compliance']
 ];
 function getAllowedTabsForCurrentUser() {
@@ -2378,8 +2481,29 @@ function getAllowedTabsForCurrentUser() {
   const record = (appData.accessUsers || []).find(x => normalizeCoachIdentity(x.user_email || x.email) === email);
   if (record) return Array.isArray(record.allowed_tabs) ? record.allowed_tabs : [];
   // Legacy coach profiles retain their existing coach experience until migrated into the access directory.
-  if (appData.config.currentUserRole === 'Coach') return ['overview','team-distribution','profiles','kpi','tasks'];
+  if (appData.config.currentUserRole === 'Coach') return ['overview','team-distribution','profiles','kpi','triads','tasks'];
   return [];
+}
+function getVisibleCoachTabsForCurrentUser() {
+  const coaches = getCoachDirectory();
+  if (appData.config.currentUserRole === 'Admin') return coaches;
+  const ownCoach = typeof getActiveCoachContext === 'function' ? getActiveCoachContext()?.coach : null;
+  if (!ownCoach?.id) return [];
+  return coaches.filter((coach) => String(coach.id) === String(ownCoach.id));
+}
+function canAccessNavItem(navId, allowedTabs = getAllowedTabsForCurrentUser()) {
+  if (appData.config.currentUserRole === 'Admin') return true;
+  if (navId === 'triad-audit-admin') return false;
+  if (navId === 'handled-tickets') return true;
+  if (allowedTabs.includes(navId)) return true;
+  const visibleCoachTabs = getVisibleCoachTabsForCurrentUser();
+  if (navId.startsWith('kpi-')) {
+    return allowedTabs.includes('kpi') && visibleCoachTabs.some((coach) => `kpi-${coach.id}` === navId);
+  }
+  if (navId.startsWith('triad-')) {
+    return (allowedTabs.includes('triads') || allowedTabs.includes('kpi')) && visibleCoachTabs.some((coach) => `triad-${coach.id}` === navId);
+  }
+  return false;
 }
 async function refreshManagedAccessUsers() {
   if (!sbClient || !qaIsWorkspaceAdmin) return;
@@ -2450,8 +2574,8 @@ if (roleAv) roleAv.textContent = appData.config.currentUserRole === 'Admin' ? 'A
 if (wkLbl) wkLbl.textContent = appData.config.currentWeek;
 updateSupabaseHeaderIndicator();
 const allowed = getAllowedTabsForCurrentUser();
-// QA Handled Tickets is intentionally visible to all signed-in workspace users.
-const canSee = id => appData.config.currentUserRole === 'Admin' || id === 'handled-tickets' || allowed.includes(id) || (id.startsWith('kpi-') && allowed.includes('kpi'));
+const canSee = id => canAccessNavItem(id, allowed);
+const visibleCoachTabs = getVisibleCoachTabsForCurrentUser();
 const link = (id, icon, label, badge = 0) => {
 if (!canSee(id)) return '';
 return `
@@ -2473,8 +2597,10 @@ ${link('wins-calibration', 'sliders', 'Wins Calibration')}
 ${grp('Team Management')}
 ${link('team-distribution', 'briefcase', 'Team Distribution')}
 ${link('profiles', 'user-check', 'Performance Profiles')}
-${grp('KPIs & Triads')}
-${canSee('kpi') ? appData.teamMembers.map((m) => link(`kpi-${m.id}`, 'target', `${m.name} – KPIs & Triads`)).join('') : ''}
+${grp('Coach Performance')}
+${appData.config.currentUserRole === 'Admin' ? link('triad-audit-admin', 'clipboard-check', 'Admin Triad Audit') : ''}
+${(canSee('kpi') || visibleCoachTabs.some((m) => canSee(`kpi-${m.id}`))) ? visibleCoachTabs.map((m) => link(`kpi-${m.id}`, 'target', `${m.name} – KPIs`)).join('') : ''}
+${(canSee('triads') || visibleCoachTabs.some((m) => canSee(`triad-${m.id}`))) ? visibleCoachTabs.map((m) => link(`triad-${m.id}`, 'git-branch', `${m.name} – Triads`)).join('') : ''}
 ${grp('Operations')}
 ${link('reports', 'file-text', 'Reports & Exports')}
 ${link('tasks', 'bell', 'Tasks & Compliance', highCnt)}
@@ -2593,6 +2719,7 @@ function getFilteredQaEvals() {
 const q = uiState.qaSearch.trim().toLowerCase();
 return appData.rawEvaluations.filter((e) => {
 if (isExcludedEvaluation(e)) return false;
+if (isQaDashboardExcludedAgent(e.agentName)) return false;
 if (uiState.qaDataset !== 'Combined' && e.sheet !== uiState.qaDataset) return false;
 if (uiState.selectedAgents.length > 0 && !uiState.selectedAgents.includes(e.agentName)) return false;
 if (uiState.qaChannelFilter !== 'All' && e.channel !== uiState.qaChannelFilter) return false;
@@ -2622,7 +2749,7 @@ return true;
 }
 function renderQaDashboard() {
 const mc = document.getElementById('main-content');
-const allClean = appData.rawEvaluations.filter((e) => !isExcludedEvaluation(e));
+const allClean = appData.rawEvaluations.filter((e) => !isExcludedEvaluation(e) && !isQaDashboardExcludedAgent(e.agentName));
 const filtered = getFilteredQaEvals();
 const target = Number(appData.config.qaTarget || 90);
 const allAgents = Array.from(new Set(allClean.map((e) => e.agentName).filter(Boolean))).sort();
@@ -2662,9 +2789,6 @@ mc.innerHTML = `
 <button onclick="deduplicateWorkspaceNow(true)" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700" title="Remove exact duplicate audits where all fields match">Deduplicate</button>
 <button onclick="copyFilteredAttrComments()" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700">Copy Comments</button>
 <button onclick="openDownloadReportModal()" class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Download Report</button>
-<button onclick="openForceDeleteModal()" class="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm" title="Permanently wipe all entered data">
-<i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Force Delete All
-</button>
 </div>
 </div>
 </div>
@@ -4355,11 +4479,7 @@ function getCoachNotificationRecipient(coach) {
 function resolveSubmittingCoach(nameOrId = '') {
   const active = getActiveCoachContext?.()?.coach;
   if (active && getCoachNotificationRecipient(active)) return active;
-  const key = normalizeCoachIdentity(nameOrId);
-  return (appData.teamMembers || []).find(m =>
-    normalizeCoachIdentity(m.id) === key || normalizeCoachIdentity(m.name) === key ||
-    normalizeCoachIdentity(m.email) === key
-  ) || null;
+  return findCoachDirectoryEntry(nameOrId);
 }
 async function sendCoachEventNotification(coach, eventType, details) {
   const recipient = getCoachNotificationRecipient(coach);
@@ -4850,11 +4970,16 @@ function renderAtaTracker() {
 const mc = document.getElementById('main-content');
 const f = getTabFilter('ata');
 const curW = appData.config.currentWeek;
+const coachDirectory = getCoachDirectory();
+const coachOptionsHtml = coachDirectory.length
+  ? coachDirectory.map((coach) => `<option value="${esc(coach.name)}">${esc(coach.name)}</option>`).join('')
+  : '<option value="">No coaches configured</option>';
 const allClean = appData.ataAudits.filter((a) => !isExcludedAta(a));
 const filtered = allClean.filter((a) => {
 if (f.year !== 'All' && Number((a.auditDate || '').slice(0, 4)) !== Number(f.year)) return false;
 if (f.roleFilter !== 'All' && a.employeeRole !== f.roleFilter) return false;
 if (f.errorFilter === 'Aligned100' && a.alignmentScore !== 100) return false;
+if (f.errorFilter === 'N/A' && a.errorType !== 'N/A') return false;
 if (f.errorFilter === 'Highlight' && a.errorType !== 'Highlight') return false;
 if (f.errorFilter === 'Critical Error' && a.errorType !== 'Critical Error') return false;
 if (f.errorFilter === 'Flagged' && !a.flagged) return false;
@@ -4880,12 +5005,14 @@ mc.innerHTML = `
 ${tabYearSelectHtml('ata', 'renderAtaTracker()', true)}
 <select onchange="setTabFilter('ata','roleFilter',this.value); uiState.ataPage=1; renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
 <option value="All">All Roles</option>
+<option value="Coach" ${f.roleFilter==='Coach'?'selected':''}>Coach</option>
 <option value="QA Team Member" ${f.roleFilter==='QA Team Member'?'selected':''}>QA Team Member</option>
 <option value="Team Leader" ${f.roleFilter==='Team Leader'?'selected':''}>Team Leader</option>
 </select>
 <select onchange="setTabFilter('ata','errorFilter',this.value); uiState.ataPage=1; renderAtaTracker()" class="text-xs border border-slate-200 rounded-lg px-2.5 py-1.5 bg-slate-50">
 <option value="All">All Findings</option>
 <option value="Aligned100" ${f.errorFilter==='Aligned100'?'selected':''}>Aligned (100%)</option>
+<option value="N/A" ${f.errorFilter==='N/A'?'selected':''}>N/A</option>
 <option value="Highlight" ${f.errorFilter==='Highlight'?'selected':''}>Highlight</option>
 <option value="Critical Error" ${f.errorFilter==='Critical Error'?'selected':''}>Critical Error</option>
 <option value="Flagged" ${f.errorFilter==='Flagged'?'selected':''}>Flagged for Review</option>
@@ -4911,17 +5038,16 @@ ${uiState.ataShowForm ? `
 <h4 class="font-bold text-slate-900 text-sm">Manual ATA Audit Submission (Automated Alignment Scoring)</h4>
 <span id="ata-align-preview" class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold">Auto Alignment: Pending Input</span>
 </div>
-<div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
-<select id="ata-auditor" required class="rounded-lg border border-slate-300 px-3 py-2 text-xs">${appData.teamMembers.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}</option>`).join('')}</select>
-<input id="ata-emp" type="text" required list="ata-emp-list" placeholder="Audited Employee *" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-<datalist id="ata-emp-list">${appData.teamMembers.map((m) => `<option value="${esc(m.name)}"></option>`).join('')}</datalist>
-<select id="ata-role" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option>QA Team Member</option><option>Team Leader</option></select>
+	<div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+		<input id="ata-auditor" type="text" value="${esc(ATA_FIXED_AUDITOR)}" readonly class="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700" />
+		<select id="ata-emp" required ${coachDirectory.length ? '' : 'disabled'} class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Audited Coach *</option>${coachOptionsHtml}</select>
+		<select id="ata-role" required class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="Coach" selected>Coach</option><option value="Team Leader">Team Leader</option></select>
 <input id="ata-date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="ata-url" type="url" required placeholder="Ticket URL (https://...) *" class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="ata-aud-sc" type="number" min="0" max="100" required placeholder="Auditor Score %" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="ata-my-sc" type="number" min="0" max="100" required placeholder="My Score %" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-<input id="ata-num-attr" type="number" min="1" max="10" required oninput="updateAtaPreviewScore()" placeholder="Number of Attributes *" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-<select id="ata-err-type" required onchange="updateAtaPreviewScore()" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Error Type *</option><option value="Highlight">Highlight</option><option value="Critical Error">Critical Error</option></select>
+	<input id="ata-num-attr" type="number" min="0" max="10" required oninput="updateAtaPreviewScore()" placeholder="Number of Attributes *" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+	<select id="ata-err-type" required onchange="updateAtaPreviewScore()" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">Error Type *</option><option value="N/A">N/A</option><option value="Highlight">Highlight</option><option value="Critical Error">Critical Error</option></select>
 <input id="ata-area" type="text" placeholder="Area of Concern" class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 </div>
 <textarea id="ata-fb" rows="2" placeholder="Feedback / Comment..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
@@ -4979,6 +5105,8 @@ if (el) el.textContent = `Auto Alignment: ${res.label}`;
 function handleAtaSubmit(e) {
 e.preventDefault();
 const url = document.getElementById('ata-url').value.trim();
+const auditedCoach = document.getElementById('ata-emp').value.trim();
+if (!auditedCoach) return showToast('Add at least one coach in Settings before submitting ATA audits.', 'warning');
 if (!isValidHttpUrl(url)) return showToast('Please enter a valid http:// or https:// Ticket URL.', 'error');
 const numAttr = Number(document.getElementById('ata-num-attr').value);
 const errType = document.getElementById('ata-err-type').value;
@@ -4987,7 +5115,7 @@ const auditDate = document.getElementById('ata-date').value;
 const rec = {
 id: '',
 auditorName: document.getElementById('ata-auditor').value,
-auditedEmployee: document.getElementById('ata-emp').value.trim(),
+  auditedEmployee: auditedCoach,
 employeeRole: document.getElementById('ata-role').value,
 ticketUrl: url,
 auditorScore: Number(document.getElementById('ata-aud-sc').value),
@@ -5365,6 +5493,7 @@ updated++;
 return updated;
 }
 function renderIndividualKpis(memberId) {
+ensureKpiSubmissionsLoaded();
 const mc = document.getElementById('main-content');
 const m = appData.teamMembers.find((x) => x.id === memberId) || appData.teamMembers[0];
 const tabKey = `kpi-${m.id}`;
@@ -5387,7 +5516,6 @@ if (ach !== null) { filledCount++; weightedEarned += (Math.min(100, ach) / 100) 
 });
 weightedEarned = Math.round(weightedEarned * 10) / 10;
 const cats = Array.from(new Set(mKpis.map((k) => k.category)));
-const triads = appData.triads.filter((t) => t.memberId === m.id && matchesDateRange(t.date, f.dateStart, f.dateEnd));
 mc.innerHTML = `
 <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
 <div class="flex flex-wrap items-center justify-between gap-3">
@@ -5444,18 +5572,408 @@ return `
 </tbody>
 </table>
 </div>
-</div>`).join('')}
+</div>`).join('')}`;
+}
+function evaluateTriadScorecardResponses(responseMap = {}) {
+const attributes = getTriadScorecardAttributes();
+const criteria = attributes.map((item) => {
+  const response = String(responseMap[item.id] || '').trim();
+  return { ...item, response, earned: response === 'Yes' ? item.weight : 0 };
+});
+const totalScore = criteria.reduce((sum, item) => sum + Number(item.earned || 0), 0);
+const maxScore = attributes.reduce((sum, item) => sum + Number(item.weight || 0), 0);
+const yesCount = criteria.filter((item) => item.response === 'Yes').length;
+const noCount = criteria.filter((item) => item.response === 'No').length;
+return {
+  criteria,
+  totalScore,
+  maxScore,
+  yesCount,
+  noCount,
+  scorePct: maxScore ? Math.round((totalScore / maxScore) * 1000) / 10 : 0
+};
+}
+async function upsertTriadScorecardToSupabase(scorecard, silent = false) {
+if (!sbClient || !qaAuthUser || !scorecard) return false;
+try {
+  const payload = {
+    ...scorecard,
+    coachId: String(scorecard.coachId || ''),
+    coachName: String(scorecard.coachName || ''),
+    responses: Array.isArray(scorecard.criteria) ? scorecard.criteria : []
+  };
+  const { error } = await sbClient.from('qa_triad_scorecards').upsert({
+    id: String(scorecard.id),
+    workspace_id: sbConfig.workspaceId || 'default',
+    coach_id: String(scorecard.coachId || ''),
+    coach_name: String(scorecard.coachName || ''),
+    audited_by: String(scorecard.auditedBy || ''),
+    coachee_name: String(scorecard.coacheeName || ''),
+    audit_date: String(scorecard.auditDate || ''),
+    total_score: Number(scorecard.totalScore || 0),
+    max_score: Number(scorecard.maxScore || 100),
+    score_pct: Number(scorecard.scorePct || 0),
+    notes: String(scorecard.notes || ''),
+    payload,
+    created_at: scorecard.createdAt || new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  }, { onConflict: 'workspace_id,id' });
+  if (error) throw error;
+  const submissionRows = (Array.isArray(scorecard.criteria) ? scorecard.criteria : []).map((criterion, index) => ({
+    workspace_id: sbConfig.workspaceId || 'default',
+    submission_id: String(scorecard.id),
+    attribute_id: String(criterion.id || `criterion-${index + 1}`),
+    coach_id: String(scorecard.coachId || ''),
+    coach_name: String(scorecard.coachName || ''),
+    audited_by: String(scorecard.auditedBy || ''),
+    coachee_name: String(scorecard.coacheeName || ''),
+    audit_date: String(scorecard.auditDate || ''),
+    evaluation: String(criterion.title || criterion.evaluation || ''),
+    description: String(criterion.description || ''),
+    weight: Number(criterion.weight || 0),
+    response: String(criterion.response || ''),
+    earned_score: Number(criterion.earned || 0),
+    sort_order: Number(criterion.sortOrder || index + 1),
+    updated_at: new Date().toISOString()
+  }));
+  if (submissionRows.length) {
+    const { error: submissionError } = await sbClient
+      .from('qa_triad_scorecard_submission_items')
+      .upsert(submissionRows, { onConflict: 'workspace_id,submission_id,attribute_id' });
+    if (submissionError) throw submissionError;
+  }
+  window._triadScorecardsLoadFailedWorkspace = '';
+  window._triadScorecardsLoadedWorkspace = sbConfig.workspaceId || 'default';
+  if (!silent) showToast('Triad scorecard saved to Supabase.');
+  return true;
+} catch (err) {
+  if (!silent) showToast(`Triad scorecard cloud sync failed: ${err.message || err}`, 'warning');
+  console.warn('Triad scorecard sync failed:', err);
+  return false;
+}
+}
+async function loadTriadScorecardsFromSupabase(silent = true) {
+if (!sbClient || !qaAuthUser) return false;
+try {
+  const ws = sbConfig.workspaceId || 'default';
+  const { data, error } = await sbClient
+    .from('qa_triad_scorecards')
+    .select('id,coach_id,coach_name,audited_by,coachee_name,audit_date,total_score,max_score,score_pct,notes,payload,created_at,updated_at')
+    .eq('workspace_id', ws)
+    .order('audit_date', { ascending: false });
+  if (error) throw error;
+  let submissionItemMap = {};
+  try {
+    const { data: submissionItems, error: submissionError } = await sbClient
+      .from('qa_triad_scorecard_submission_items')
+      .select('submission_id,attribute_id,evaluation,description,weight,response,earned_score,sort_order')
+      .eq('workspace_id', ws)
+      .order('sort_order', { ascending: true });
+    if (submissionError) throw submissionError;
+    submissionItemMap = (submissionItems || []).reduce((acc, row) => {
+      const key = String(row.submission_id || '');
+      if (!key) return acc;
+      if (!acc[key]) acc[key] = [];
+      acc[key].push({
+        id: String(row.attribute_id || ''),
+        title: String(row.evaluation || ''),
+        description: String(row.description || ''),
+        weight: Number(row.weight || 0),
+        response: String(row.response || ''),
+        earned: Number(row.earned_score || 0),
+        sortOrder: Number(row.sort_order || 0)
+      });
+      return acc;
+    }, {});
+  } catch (submissionErr) {
+    console.warn('Could not load triad scorecard submission items from Supabase:', submissionErr);
+  }
+  appData.triadScorecards = (data || []).map((row) => {
+    const payload = row.payload || {};
+    const detailedCriteria = Array.isArray(submissionItemMap[String(row.id || '')]) && submissionItemMap[String(row.id || '')].length
+      ? submissionItemMap[String(row.id || '')]
+      : null;
+    return {
+      ...payload,
+      id: String(row.id || payload.id || ''),
+      coachId: String(row.coach_id || payload.coachId || ''),
+      coachName: String(row.coach_name || payload.coachName || ''),
+      auditedBy: String(row.audited_by || payload.auditedBy || ''),
+      coacheeName: String(row.coachee_name || payload.coacheeName || ''),
+      auditDate: String(row.audit_date || payload.auditDate || ''),
+      totalScore: Number(row.total_score ?? payload.totalScore ?? 0),
+      maxScore: Number(row.max_score ?? payload.maxScore ?? 100),
+      scorePct: Number(row.score_pct ?? payload.scorePct ?? 0),
+      notes: String(row.notes || payload.notes || ''),
+      criteria: detailedCriteria || (Array.isArray(payload.responses) ? payload.responses : (Array.isArray(payload.criteria) ? payload.criteria : [])),
+      createdAt: row.created_at || payload.createdAt || '',
+      updatedAt: row.updated_at || payload.updatedAt || ''
+    };
+  });
+  saveState({ syncMeta: false });
+  window._triadScorecardsLoadedWorkspace = ws;
+  window._triadScorecardsLoadFailedWorkspace = '';
+  return true;
+} catch (err) {
+  console.warn('Could not load triad scorecards from Supabase:', err);
+  window._triadScorecardsLoadFailedWorkspace = sbConfig.workspaceId || 'default';
+  if (!silent) showToast('Could not load triad scorecards: ' + (err.message || err), 'warning');
+  return false;
+}
+}
+function ensureTriadScorecardsLoaded() {
+if (!sbClient || !qaAuthUser) return;
+const ws = sbConfig.workspaceId || 'default';
+if (window._triadScorecardsLoadedWorkspace === ws || window._triadScorecardsLoadFailedWorkspace === ws || window._triadScorecardsLoading) return;
+window._triadScorecardsLoading = true;
+loadTriadScorecardsFromSupabase(true).finally(() => {
+  window._triadScorecardsLoading = false;
+  if (uiState.activeNav?.startsWith('triad-')) renderIndividualTriads(uiState.activeNav.replace('triad-', ''));
+  if (uiState.activeNav === 'triad-audit-admin') renderAdminTriadAuditView();
+});
+}
+function renderTriadScorecardAuditForm({
+  coachId = '',
+  fieldPrefix = 'triad-score',
+  submitHandler = '',
+  allowCoachSelection = false,
+  showHelper = true,
+  coachSelectOnChange = ''
+} = {}) {
+const attributes = getTriadScorecardAttributes();
+const coaches = getCoachDirectory();
+const selectedCoach = coaches.find((item) => String(item.id) === String(coachId)) || coaches[0] || null;
+const totalPossibleScore = attributes.reduce((sum, item) => sum + Number(item.weight || 0), 0);
+const coachField = allowCoachSelection
+  ? `<select id="${fieldPrefix}-coach" required ${coachSelectOnChange ? `onchange="${coachSelectOnChange}"` : ''} class="rounded-lg border border-slate-300 px-3 py-2 text-xs">
+      <option value="">Select coach</option>
+      ${coaches.map((coach) => `<option value="${esc(coach.id)}" ${selectedCoach && String(selectedCoach.id) === String(coach.id) ? 'selected' : ''}>${esc(coach.name)}</option>`).join('')}
+    </select>`
+  : `<input value="${esc(selectedCoach?.name || '')}" readonly class="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700" />`;
+return `
+<div>
+<h4 class="font-bold text-slate-900 text-sm">Triad Scorecard Audit</h4>
+${showHelper ? `<p class="text-xs text-slate-500 mt-1">Criteria are loaded from Supabase table <code>qa_triad_scorecard_attributes</code> and saved into <code>qa_triad_scorecards</code>.</p>` : ''}
+</div>
+<form onsubmit="${submitHandler}" class="space-y-4">
+<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+${coachField}
+<input id="${fieldPrefix}-date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+<input id="${fieldPrefix}-coachee" type="text" required placeholder="Coachee / Agent Name" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+<input id="${fieldPrefix}-auditor" type="text" required value="${esc(qaAuthUser?.email || '')}" placeholder="Audited By" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+</div>
+<textarea id="${fieldPrefix}-notes" rows="2" placeholder="Session summary / audit notes" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Loaded Attributes</p><p class="mt-1 text-2xl font-bold text-slate-900">${attributes.length}</p></div>
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Current Score</p><p id="${fieldPrefix}-score-total" class="mt-1 text-2xl font-bold text-indigo-700">0/${totalPossibleScore}</p></div>
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Score %</p><p id="${fieldPrefix}-score-pct" class="mt-1 text-2xl font-bold text-emerald-700">0%</p></div>
+</div>
+<div class="overflow-x-auto rounded-xl border border-slate-200">
+<table class="min-w-full text-left text-xs">
+<thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="px-3 py-2">Evaluation</th><th class="px-3 py-2">Description</th><th class="px-3 py-2">Yes / No</th><th class="px-3 py-2 text-right">Weight</th><th class="px-3 py-2 text-right">Score</th></tr></thead>
+<tbody class="divide-y divide-slate-100">
+${attributes.map((item) => `
+<tr>
+<td class="px-3 py-3 align-top font-semibold text-slate-900">${esc(item.title)}</td>
+<td class="px-3 py-3 align-top text-slate-600">${esc(item.description)}</td>
+<td class="px-3 py-3 align-top">
+<select id="${fieldPrefix}-response-${item.id}" onchange="updateTriadScorecardPreview('${fieldPrefix}')" required class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs min-w-[110px]">
+<option value="">Select</option>
+<option value="Yes">Yes</option>
+<option value="No">No</option>
+</select>
+</td>
+<td class="px-3 py-3 align-top text-right font-bold text-indigo-700">${item.weight}%</td>
+<td id="${fieldPrefix}-earned-${item.id}" class="px-3 py-3 align-top text-right font-bold text-slate-700">0</td>
+</tr>`).join('')}
+</tbody>
+</table>
+</div>
+<div class="flex justify-end">
+<button type="submit" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-4 py-2">Save Triad Scorecard</button>
+</div>
+</form>`;
+}
+function updateTriadScorecardPreview(fieldPrefix = 'triad-score') {
+const attributes = getTriadScorecardAttributes();
+let totalEarned = 0;
+let totalPossible = 0;
+attributes.forEach((item) => {
+  const response = String(document.getElementById(`${fieldPrefix}-response-${item.id}`)?.value || '').trim();
+  const earned = response === 'Yes' ? Number(item.weight || 0) : 0;
+  totalEarned += earned;
+  totalPossible += Number(item.weight || 0);
+  const earnedCell = document.getElementById(`${fieldPrefix}-earned-${item.id}`);
+  if (earnedCell) earnedCell.textContent = String(earned);
+});
+const totalNode = document.getElementById(`${fieldPrefix}-score-total`);
+if (totalNode) totalNode.textContent = `${totalEarned}/${totalPossible}`;
+const pctNode = document.getElementById(`${fieldPrefix}-score-pct`);
+if (pctNode) pctNode.textContent = `${totalPossible ? Math.round((totalEarned / totalPossible) * 1000) / 10 : 0}%`;
+}
+function buildTriadScorecardFromForm(coachId, fieldPrefix = 'triad-score') {
+let m = appData.teamMembers.find((x) => String(x.id) === String(coachId));
+const coachRecord = getCoachDirectory().find((x) => String(x.id) === String(coachId));
+if (!m && coachRecord) {
+  m = {
+    id: coachRecord.id,
+    name: coachRecord.name,
+    email: coachRecord.email || '',
+    role: 'Coach',
+    focus: 'Team Supervisor',
+    avatarBg: 'bg-indigo-600'
+  };
+  if (!Array.isArray(appData.teamMembers)) appData.teamMembers = [];
+  appData.teamMembers.push(m);
+}
+if (!m) {
+  showToast('Please choose a valid coach.', 'warning');
+  return null;
+}
+const attributes = getTriadScorecardAttributes();
+const responses = {};
+for (const item of attributes) {
+  const value = String(document.getElementById(`${fieldPrefix}-response-${item.id}`)?.value || '').trim();
+  if (!value) {
+    showToast(`Please answer "${item.title}" with Yes or No.`, 'warning');
+    return null;
+  }
+  responses[item.id] = value;
+}
+const evaluation = evaluateTriadScorecardResponses(responses);
+const now = new Date().toISOString();
+const scorecard = {
+  id: 'triad-score-' + Date.now(),
+  coachId: m.id,
+  coachName: m.name,
+  memberId: m.id,
+  auditDate: String(document.getElementById(`${fieldPrefix}-date`)?.value || new Date().toISOString().slice(0, 10)),
+  coacheeName: String(document.getElementById(`${fieldPrefix}-coachee`)?.value || '').trim(),
+  auditedBy: String(document.getElementById(`${fieldPrefix}-auditor`)?.value || qaAuthUser?.email || '').trim(),
+  notes: String(document.getElementById(`${fieldPrefix}-notes`)?.value || '').trim(),
+  createdAt: now,
+  updatedAt: now,
+  ...evaluation
+};
+if (!scorecard.coacheeName) {
+  showToast('Please enter the coachee / agent name.', 'warning');
+  return null;
+}
+return scorecard;
+}
+async function persistTriadScorecard(scorecard) {
+appData.triadScorecards = [scorecard, ...(appData.triadScorecards || []).filter((row) => String(row.id) !== String(scorecard.id))];
+saveState();
+const synced = await upsertTriadScorecardToSupabase(scorecard, true);
+showToast(synced ? 'Triad scorecard saved and synced.' : 'Triad scorecard saved locally. Run the SQL script and connect Supabase to sync it.', synced ? 'success' : 'warning');
+return synced;
+}
+async function addTriadScorecard(e, memberId) {
+e.preventDefault();
+const scorecard = buildTriadScorecardFromForm(memberId, 'triad-score');
+if (!scorecard) return;
+const synced = await persistTriadScorecard(scorecard);
+renderIndividualTriads(memberId);
+return synced;
+}
+async function submitAdminTriadScorecard(e) {
+e.preventDefault();
+const coachId = String(document.getElementById('admin-triad-coach')?.value || '').trim();
+const scorecard = buildTriadScorecardFromForm(coachId, 'admin-triad');
+if (!scorecard) return;
+await persistTriadScorecard(scorecard);
+uiState.adminTriadAuditCoachId = coachId;
+renderAdminTriadAuditView();
+}
+function renderIndividualTriads(memberId) {
+ensureTriadScorecardsLoaded();
+ensureTriadScorecardAttributesLoaded();
+const mc = document.getElementById('main-content');
+const m = appData.teamMembers.find((x) => x.id === memberId) || appData.teamMembers[0];
+const tabKey = `triad-${m.id}`;
+const f = getTabFilter(tabKey);
+const triads = appData.triads.filter((t) => t.memberId === m.id && matchesDateRange(t.date, f.dateStart, f.dateEnd));
+const scorecards = (appData.triadScorecards || [])
+  .filter((t) => String(t.coachId || t.memberId || '') === String(m.id) && matchesDateRange(t.auditDate, f.dateStart, f.dateEnd))
+  .sort((a, b) => String(b.auditDate || '').localeCompare(String(a.auditDate || '')));
+const avgScore = scorecards.length ? Math.round((scorecards.reduce((sum, item) => sum + Number(item.scorePct || 0), 0) / scorecards.length) * 10) / 10 : null;
+mc.innerHTML = `
+<div class="space-y-4">
+<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+<div class="flex flex-wrap items-center justify-between gap-3">
+<div class="flex items-center gap-3">
+<div class="w-10 h-10 rounded-xl ${m.avatarBg} text-white font-bold text-sm flex items-center justify-center">${m.name.slice(0,2).toUpperCase()}</div>
+<div>
+<h3 class="font-bold text-slate-900 text-base">${esc(m.name)} — Triads Coaching Records</h3>
+<p class="text-xs text-slate-500">${triads.length} triad session${triads.length === 1 ? '' : 's'} and ${scorecards.length} scorecard audit${scorecards.length === 1 ? '' : 's'} in the selected range</p>
+</div>
+</div>
+<div class="flex flex-wrap items-center gap-2">
+${tabDateRangeBarHtml(tabKey, `renderIndividualTriads('${m.id}')`, 'Triads Date Range:')}
+</div>
+</div>
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Scorecard Audits</p><p class="mt-1 text-2xl font-bold text-slate-900">${scorecards.length}</p></div>
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Average Score</p><p class="mt-1 text-2xl font-bold text-indigo-700">${avgScore === null ? '—' : avgScore + '%'}</p></div>
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Triad Notes Logged</p><p class="mt-1 text-2xl font-bold text-emerald-700">${triads.length}</p></div>
+</div>
+</div>
+<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
+<div>
+<h4 class="font-bold text-slate-900 text-sm">Triad Scorecard Audit</h4>
+<p class="text-xs text-slate-500 mt-1">This page shows the submitted triad audits for ${esc(m.name)}. ${appData.config.currentUserRole === 'Admin' ? 'Use the Admin Triad Audit tab to create a new audit for any coach.' : 'Only admins can submit new triad scorecard audits.'}</p>
+</div>
+${appData.config.currentUserRole === 'Admin' ? `
+<div class="flex justify-end">
+<button type="button" onclick="navigateTo('triad-audit-admin')" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-4 py-2">Open Admin Triad Audit</button>
+</div>
+` : ''}
+</div>
 <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
 <div class="flex flex-wrap items-center justify-between gap-2">
-<h4 class="font-bold text-slate-900 text-sm">${esc(m.name)} — Triads Coaching Records</h4>
-${tabDateRangeBarHtml(tabKey, `renderIndividualKpis('${m.id}')`, 'Triads Date Range:')}
+<h4 class="font-bold text-slate-900 text-sm">Saved Triad Scorecard Audits</h4>
+<span class="text-[11px] text-slate-500">${scorecards.length} record${scorecards.length === 1 ? '' : 's'}</span>
+</div>
+${scorecards.length === 0 ? `<p class="text-xs text-slate-400">No triad scorecard audits saved for this date range yet.</p>` : `
+<div class="space-y-2">
+${scorecards.map((item) => `
+<details class="rounded-xl border border-slate-200 p-3">
+<summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2">
+<div>
+<strong class="text-sm text-slate-900">${esc(item.coacheeName || 'Unnamed coachee')}</strong>
+<p class="text-[11px] text-slate-500">${esc(item.auditDate || '')} • Audited by ${esc(item.auditedBy || 'Unknown')}</p>
+</div>
+<span class="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">${Number(item.scorePct || 0)}% (${Number(item.totalScore || 0)}/${Number(item.maxScore || 100)})</span>
+</summary>
+<div class="mt-3 space-y-2">
+${item.notes ? `<p class="text-xs text-slate-600"><strong>Notes:</strong> ${esc(item.notes)}</p>` : ''}
+<div class="overflow-x-auto rounded-lg border border-slate-200">
+<table class="min-w-full text-xs">
+<thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="px-3 py-2 text-left">Criteria</th><th class="px-3 py-2 text-left">Response</th><th class="px-3 py-2 text-right">Weight</th></tr></thead>
+<tbody class="divide-y divide-slate-100">
+${(Array.isArray(item.criteria) ? item.criteria : []).map((criterion) => `
+<tr>
+<td class="px-3 py-2">${esc(criterion.title || criterion.label || '')}</td>
+<td class="px-3 py-2 font-semibold ${criterion.response === 'Yes' ? 'text-emerald-700' : 'text-rose-700'}">${esc(criterion.response || 'No')}</td>
+<td class="px-3 py-2 text-right">${criterion.response === 'Yes' ? Number(criterion.weight || 0) : 0}/${Number(criterion.weight || 0)}</td>
+</tr>`).join('')}
+</tbody>
+</table>
+</div>
+</div>
+</details>`).join('')}
+</div>`}
+</div>
+<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+<div class="flex flex-wrap items-center justify-between gap-2">
+<h4 class="font-bold text-slate-900 text-sm">${esc(m.name)} — Triad Notes Log</h4>
 </div>
 <form onsubmit="addTriad(event,'${m.id}')" class="grid grid-cols-1 sm:grid-cols-5 gap-2">
 <input id="tr-date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="tr-part" type="text" required placeholder="Participants" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="tr-focus" type="text" required placeholder="Focus Area" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 <input id="tr-out" type="text" required placeholder="Outcome / Next Steps" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-<button type="submit" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-4 py-2">+ Log Triad</button>
+<button type="submit" class="rounded-lg bg-emerald-600 text-white text-xs font-semibold px-4 py-2">+ Log Triad</button>
 </form>
 <div class="space-y-2">
 ${triads.length === 0 ? `<p class="text-xs text-slate-400">No Triads logged for this date range.</p>` : triads.map((t) => `
@@ -5463,6 +5981,58 @@ ${triads.length === 0 ? `<p class="text-xs text-slate-400">No Triads logged for 
 <div><strong>${esc(t.focusArea)}</strong> <span class="text-slate-400">• ${esc(t.date)}</span><p class="text-slate-500">${esc(t.participants)} — ${esc(t.outcome)}</p></div>
 <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700">${esc(t.status)}</span>
 </div>`).join('')}
+</div>
+</div>
+</div>`;
+}
+function renderAdminTriadAuditView() {
+ensureTriadScorecardsLoaded();
+ensureTriadScorecardAttributesLoaded();
+const mc = document.getElementById('main-content');
+const coaches = getCoachDirectory();
+const selectedCoachId = uiState.adminTriadAuditCoachId && coaches.some((coach) => String(coach.id) === String(uiState.adminTriadAuditCoachId))
+  ? uiState.adminTriadAuditCoachId
+  : (coaches[0]?.id || '');
+uiState.adminTriadAuditCoachId = selectedCoachId;
+const selectedCoach = coaches.find((coach) => String(coach.id) === String(selectedCoachId)) || null;
+const recentScorecards = (appData.triadScorecards || [])
+  .filter((item) => !selectedCoachId || String(item.coachId || item.memberId || '') === String(selectedCoachId))
+  .sort((a, b) => String(b.auditDate || '').localeCompare(String(a.auditDate || '')))
+  .slice(0, 10);
+mc.innerHTML = `
+<div class="space-y-4">
+<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2">
+<h3 class="font-bold text-slate-900 text-base">Admin Triad Audit</h3>
+<p class="text-xs text-slate-500">Choose a coach, complete the fetched scorecard attributes, and save the audit. The result will appear on that coach's Triads page automatically.</p>
+</div>
+<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
+${renderTriadScorecardAuditForm({
+  coachId: selectedCoachId,
+  fieldPrefix: 'admin-triad',
+  submitHandler: 'submitAdminTriadScorecard(event)',
+  allowCoachSelection: true,
+  showHelper: true,
+  coachSelectOnChange: "uiState.adminTriadAuditCoachId=this.value; renderAdminTriadAuditView()"
+})}
+</div>
+<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+<div class="flex flex-wrap items-center justify-between gap-2">
+<h4 class="font-bold text-slate-900 text-sm">Recent Triad Audits${selectedCoach ? ` — ${esc(selectedCoach.name)}` : ''}</h4>
+${selectedCoach ? `<button type="button" onclick="navigateTo('triad-${selectedCoach.id}')" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Open Coach Triads Page</button>` : ''}
+</div>
+${recentScorecards.length === 0 ? `<p class="text-xs text-slate-400">No triad audits found for the selected coach yet.</p>` : `
+<div class="space-y-2">
+${recentScorecards.map((item) => `
+<div class="rounded-xl border border-slate-200 p-3 text-xs">
+<div class="flex flex-wrap items-center justify-between gap-2">
+<div>
+<strong class="text-slate-900">${esc(item.coacheeName || 'Unnamed coachee')}</strong>
+<p class="text-[11px] text-slate-500">${esc(item.auditDate || '')} • Audited by ${esc(item.auditedBy || 'Unknown')}</p>
+</div>
+<span class="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">${Number(item.scorePct || 0)}%</span>
+</div>
+</div>`).join('')}
+</div>`}
 </div>
 </div>`;
 }
@@ -5478,15 +6048,130 @@ appData.config.kpiSubmissionMonths = arr;
 saveState();
 renderIndividualKpis(memberId);
 }
-function saveKpiActual(kpiId, val, memberId) {
+async function deleteKpiSubmissionFromSupabase(kpiId) {
+if (!sbClient || !kpiId) return false;
+try {
+  const { error } = await sbClient
+    .from('qa_kpi_submissions')
+    .delete()
+    .eq('workspace_id', sbConfig.workspaceId || 'default')
+    .eq('id', String(kpiId));
+  if (error) throw error;
+  return true;
+} catch (err) {
+  console.warn('Could not delete KPI submission from Supabase:', err);
+  return false;
+}
+}
+async function upsertKpisToSupabase(kpiList, silent = false) {
+if (!sbClient || !qaAuthUser) return false;
+const rows = (Array.isArray(kpiList) ? kpiList : [])
+  .filter((k) => k && k.actual !== '' && k.actual !== null && k.actual !== undefined && !Number.isNaN(Number(k.actual)));
+if (!rows.length) return true;
+try {
+  const ws = sbConfig.workspaceId || 'default';
+  const payload = rows.map((k) => {
+    const member = (appData.teamMembers || []).find((m) => String(m.id) === String(k.memberId));
+    const achievement = calcKpiAchievement(k.actual, k.target, k.inverse);
+    return {
+      id: String(k.id),
+      workspace_id: ws,
+      member_id: String(k.memberId || ''),
+      member_name: String(member?.name || k.memberName || ''),
+      submission_month: String(k.month || ''),
+      category: String(k.category || ''),
+      kpi_name: String(k.name || ''),
+      description: String(k.description || ''),
+      target_value: k.target !== '' && k.target !== null && k.target !== undefined ? Number(k.target) : null,
+      target_text: String(k.targetText || ''),
+      weight: Number(k.weight || 0),
+      inverse: Boolean(k.inverse),
+      actual_value: Number(k.actual || 0),
+      achievement_pct: achievement !== null ? Number(achievement) : null,
+      payload: k,
+      updated_at: new Date().toISOString()
+    };
+  });
+  const { error } = await sbClient
+    .from('qa_kpi_submissions')
+    .upsert(payload, { onConflict: 'workspace_id,id' });
+  if (error) throw error;
+  window._kpiSubmissionsLoadedWorkspace = ws;
+  window._kpiSubmissionsLoadFailedWorkspace = '';
+  if (!silent) showToast('KPI submissions saved to Supabase.');
+  return true;
+} catch (err) {
+  console.warn('Could not sync KPI submissions to Supabase:', err);
+  if (!silent) showToast('Could not sync KPI submissions: ' + (err.message || err), 'warning');
+  return false;
+}
+}
+async function loadKpiSubmissionsFromSupabase(silent = true) {
+if (!sbClient || !qaAuthUser) return false;
+try {
+  const ws = sbConfig.workspaceId || 'default';
+  const { data, error } = await sbClient
+    .from('qa_kpi_submissions')
+    .select('id,payload,member_id,member_name,submission_month,category,kpi_name,description,target_value,target_text,weight,inverse,actual_value,achievement_pct,updated_at')
+    .eq('workspace_id', ws)
+    .order('submission_month', { ascending: false });
+  if (error) throw error;
+  const fetched = (data || []).map((row) => ({
+    ...(row.payload || {}),
+    id: String(row.id || row.payload?.id || ''),
+    memberId: String(row.member_id || row.payload?.memberId || ''),
+    memberName: String(row.member_name || row.payload?.memberName || ''),
+    month: String(row.submission_month || row.payload?.month || ''),
+    category: String(row.category || row.payload?.category || ''),
+    name: String(row.kpi_name || row.payload?.name || ''),
+    description: String(row.description || row.payload?.description || ''),
+    target: row.target_value ?? row.payload?.target ?? null,
+    targetText: String(row.target_text || row.payload?.targetText || ''),
+    weight: Number(row.weight ?? row.payload?.weight ?? 0),
+    inverse: row.inverse ?? row.payload?.inverse ?? false,
+    actual: row.actual_value ?? row.payload?.actual ?? '',
+    updatedAt: row.updated_at || row.payload?.updatedAt || ''
+  })).filter((row) => row.id);
+  if (fetched.length) {
+    const fetchedIds = new Set(fetched.map((row) => String(row.id)));
+    appData.kpis = [...(appData.kpis || []).filter((row) => !fetchedIds.has(String(row.id))), ...fetched];
+    saveState({ syncMeta: false });
+  }
+  window._kpiSubmissionsLoadedWorkspace = ws;
+  window._kpiSubmissionsLoadFailedWorkspace = '';
+  return true;
+} catch (err) {
+  console.warn('Could not load KPI submissions from Supabase:', err);
+  window._kpiSubmissionsLoadFailedWorkspace = sbConfig.workspaceId || 'default';
+  if (!silent) showToast('Could not load KPI submissions: ' + (err.message || err), 'warning');
+  return false;
+}
+}
+function ensureKpiSubmissionsLoaded() {
+if (!sbClient || !qaAuthUser) return;
+const ws = sbConfig.workspaceId || 'default';
+if (window._kpiSubmissionsLoadedWorkspace === ws || window._kpiSubmissionsLoadFailedWorkspace === ws || window._kpiSubmissionsLoading) return;
+window._kpiSubmissionsLoading = true;
+loadKpiSubmissionsFromSupabase(true).finally(() => {
+  window._kpiSubmissionsLoading = false;
+  if (uiState.activeNav?.startsWith('kpi-')) renderIndividualKpis(uiState.activeNav.replace('kpi-', ''));
+});
+}
+async function saveKpiActual(kpiId, val, memberId) {
 const k = appData.kpis.find((x) => x.id === kpiId);
 if (!k) return;
 k.actual = val === '' ? '' : Number(val);
 k.updatedAt = new Date().toISOString().slice(0, 10);
 saveState();
 renderIndividualKpis(memberId);
+if (!sbClient || !qaAuthUser) return;
+if (k.actual === '' || k.actual === null || k.actual === undefined) {
+  await deleteKpiSubmissionFromSupabase(k.id);
+  return;
 }
-function syncLiveMemberKpis(memberId, monthKey) {
+await upsertKpisToSupabase([k], true);
+}
+async function syncLiveMemberKpis(memberId, monthKey) {
 const m = appData.teamMembers.find((x) => x.id === memberId);
 if (!m) return;
 const mKpis = appData.kpis.filter((k) => k.memberId === memberId && k.month === monthKey);
@@ -5500,6 +6185,9 @@ if (k.autoKey === 'tickets' && tktCnt > 0) k.actual = tktCnt;
 });
 syncSbsKpisFromQaDashboard();
 saveState();
+if (sbClient && qaAuthUser) {
+  await upsertKpisToSupabase(mKpis, true);
+}
 renderIndividualKpis(memberId);
 showToast(`Synced live ATA, Calibration & Tickets data for ${m.name} (${monthKey}).`);
 }
@@ -5514,7 +6202,7 @@ outcome: document.getElementById('tr-out').value.trim(), status: 'Completed'
 };
 appData.triads.unshift(triad);
 saveState();
-renderIndividualKpis(memberId);
+renderIndividualTriads(memberId);
 showToast('Triad session logged!');
 const submittingCoach = (appData.teamMembers || []).find(m => m.id === memberId) || resolveSubmittingCoach();
 if (submittingCoach) sendCoachEventNotification(submittingCoach, 'Triad submission', {
@@ -5620,6 +6308,9 @@ showToast(benchmarkName === '__majority__' ? 'Switched to per-attribute Majority
 }
 function deleteCalibrationSession(sessionId, program) {
 appData.calibrations = appData.calibrations.filter((c) => c.id !== sessionId);
+const tabKey = 'cal-' + program;
+setCalibrationSelection(tabKey, getCalibrationSelection(tabKey).filter((id) => id !== String(sessionId)));
+if (getTabFilter(tabKey).calSelectedId === String(sessionId)) setTabFilter(tabKey, 'calSelectedId', '');
 saveState();
 renderCalibration(program);
 showToast('Calibration session deleted.');
@@ -5891,6 +6582,10 @@ if (!matchesDateRange(c.date, f.dateStart, f.dateEnd)) return false;
 return true;
 })
 .sort((a, b) => b.date.localeCompare(a.date));
+const selectedCalibrationIds = getCalibrationSelection(tabKey);
+const visibleSessionIds = sessions.map((s) => String(s.id));
+const selectedVisibleCount = visibleSessionIds.filter((id) => selectedCalibrationIds.includes(id)).length;
+const allVisibleSelected = visibleSessionIds.length > 0 && selectedVisibleCount === visibleSessionIds.length;
 let activeSession = sessions.find((s) => s.id === f.calSelectedId) || sessions.find((s) => s.matrixRows?.length) || sessions[0] || null;
 if (activeSession) f.calSelectedId = activeSession.id;
 const avgAlign = sessions.length
@@ -5968,6 +6663,21 @@ ${esc(s.week || getIsoWeek(s.date))} • ${program === 'Wins' ? `<span class="op
 ${[['both', 'Charts + Table'], ['charts', 'Charts Only'], ['table', 'Table Only'], ['history', 'History Log']].map(([k, lbl]) => `
 <button onclick="setTabFilter('${tabKey}','calView','${k}'); renderCalibration('${program}')" class="px-3 py-1.5 ${f.calView === k ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'}">${lbl}</button>
 `).join('')}
+</div>
+</div>
+` : ''}
+${sessions.length > 0 && f.calView === 'history' ? `
+<div class="bg-white rounded-xl border border-slate-200 p-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+<div class="flex flex-wrap items-center gap-2 text-xs">
+<label class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700">
+<input type="checkbox" ${allVisibleSelected ? 'checked' : ''} onchange="toggleCalibrationSelectionForVisible('${program}', this.checked)" />
+<span>Select all visible</span>
+</label>
+<span class="text-slate-500">${selectedVisibleCount} selected in this filtered view</span>
+</div>
+<div class="flex flex-wrap items-center gap-2">
+<button onclick="toggleCalibrationSelectionForVisible('${program}', false)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-600">Clear Selection</button>
+<button onclick="deleteSelectedCalibrations('${program}')" ${selectedCalibrationIds.length ? '' : 'disabled'} class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Delete Selected (${selectedCalibrationIds.length})</button>
 </div>
 </div>
 ` : ''}
@@ -6107,11 +6817,12 @@ ${sessions.length > 0 && f.calView === 'history' ? `
 <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
 <table class="w-full text-left text-xs">
 <thead class="bg-slate-50 text-slate-500 uppercase font-bold border-b border-slate-200">
-<tr><th class="px-4 py-3">Week</th><th class="px-4 py-3">Date</th>${program === 'Wins' ? '<th class="px-4 py-3">Category</th>' : ''}<th class="px-4 py-3">Session</th><th class="px-4 py-3 text-right">Overall Alignment</th><th class="px-4 py-3">Details</th><th class="px-4 py-3 text-right">Actions</th></tr>
+<tr><th class="px-4 py-3 w-12 text-center">Select</th><th class="px-4 py-3">Week</th><th class="px-4 py-3">Date</th>${program === 'Wins' ? '<th class="px-4 py-3">Category</th>' : ''}<th class="px-4 py-3">Session</th><th class="px-4 py-3 text-right">Overall Alignment</th><th class="px-4 py-3">Details</th><th class="px-4 py-3 text-right">Actions</th></tr>
 </thead>
 <tbody class="divide-y divide-slate-100">
 ${sessions.map((s) => `
 <tr class="hover:bg-slate-50">
+<td class="px-4 py-2.5 text-center"><input type="checkbox" ${selectedCalibrationIds.includes(String(s.id)) ? 'checked' : ''} onchange="toggleCalibrationSelection('${program}','${s.id}',this.checked)" /></td>
 <td class="px-4 py-2.5 font-mono font-semibold text-indigo-600">${esc(s.week || getIsoWeek(s.date))}</td>
 <td class="px-4 py-2.5">${s.date}</td>
 ${program === 'Wins' ? `<td class="px-4 py-2.5"><span class="inline-flex rounded-full px-2 py-1 text-[10px] font-bold ${s.calibrationType==='Retention'?'bg-emerald-100 text-emerald-700':s.calibrationType==='Sales'?'bg-indigo-100 text-indigo-700':'bg-slate-100 text-slate-600'}">${esc(s.calibrationType || 'Unclassified')}</span></td>` : ''}
@@ -6467,6 +7178,7 @@ async function saveCoachWeeklyPlan(e) {
   const existing=appData.teamWeeklyPlans.find(p=>(submittedId && String(p.id)===submittedId) || (p.coachId===coach.id && normalizeCoachIdentity(p.agentName)===normalizeCoachIdentity(agentName) && p.weekStart===weekStart));
   if(existing) Object.assign(existing,entry);
   else appData.teamWeeklyPlans.unshift({id:'coach-week-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),...entry,createdAt:new Date().toISOString()});
+  setTabFilter('team-distribution','weeklyFormCoachId',coach.id);
   setTabFilter('team-distribution','weeklyCoachFilter',coach.id);
   setTabFilter('team-distribution','weeklyAgentFilter',agentName);
   setTabFilter('team-distribution','weeklyStart',weekStart);
@@ -6478,13 +7190,14 @@ async function saveCoachWeeklyPlan(e) {
 function editCoachWeeklyPlan(id) {
   const p=(appData.teamWeeklyPlans||[]).find(x=>x.id===id);
   if(!p) return;
+  setTabFilter('team-distribution','weeklyFormCoachId',p.coachId);
   setTabFilter('team-distribution','weeklyCoachFilter',p.coachId);
   setTabFilter('team-distribution','weeklyAgentFilter',p.agentName || '');
   setTabFilter('team-distribution','weeklyStart',p.weekStart);
   window._coachWeeklyPlanEditId=p.id;
   renderTeamDistribution();
 }
-function cancelCoachWeeklyPlanEdit(){window._coachWeeklyPlanEditId=null;renderTeamDistribution();}
+function cancelCoachWeeklyPlanEdit(){window._coachWeeklyPlanEditId=null;setTabFilter('team-distribution','weeklyFormCoachId','');renderTeamDistribution();}
 async function deleteCoachWeeklyPlan(id) {
   if(!confirm('Delete this manual weekly plan? QA audit data will not be affected.')) return;
   appData.teamWeeklyPlans=(appData.teamWeeklyPlans||[]).filter(p=>p.id!==id);
@@ -6560,9 +7273,16 @@ function weekStartLabel(value) {
 function clearWeeklyPlanFilters() {
   setTabFilter('team-distribution','weeklyCoachFilter','All');
   setTabFilter('team-distribution','weeklyAgentFilter','All');
+  setTabFilter('team-distribution','weeklyFormCoachId','');
   setTabFilter('team-distribution','weeklyStart','All');
   setTabFilter('team-distribution','weeklySearch','');
   window._coachWeeklyPlanEditId=null;
+  renderTeamDistribution();
+}
+function updateWeeklyPlanFormCoach(coachId) {
+  setTabFilter('team-distribution','weeklyFormCoachId', String(coachId || ''));
+  setTabFilter('team-distribution','weeklyAgentFilter', 'All');
+  window._coachWeeklyPlanEditId = null;
   renderTeamDistribution();
 }
 function renderCoachWeeklyPlanEditor(coach, agentNames) {
@@ -6708,9 +7428,7 @@ function normalizeCoachIdentity(value) {
 }
 function getActiveCoachContext() {
   const loginEmail = normalizeCoachIdentity(qaAuthUser?.email);
-  const emailMatch = loginEmail
-    ? (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.email) === loginEmail)
-    : null;
+  const emailMatch = loginEmail ? findCoachDirectoryEntry(loginEmail) : null;
   if (appData.config.currentUserRole === 'Admin') return null;
   if (emailMatch) return { coach: emailMatch, source: 'login-email', locked: true };
   return { coach: null, source: 'unmatched-login', locked: true };
@@ -6861,6 +7579,7 @@ const mc = document.getElementById('main-content');
 const coachContext = getActiveCoachContext();
 if (coachContext) { renderCoachDistributionView(coachContext); return; }
 ensureCoachAssignmentsFromRoster();
+const coachDirectory = getCoachDirectory();
 const f = getTabFilter('team-distribution');
 const curQ = f.tdQuarter || appData.config.currentQuarter;
 const hasRange = Boolean(f.dateStart || f.dateEnd);
@@ -6879,7 +7598,7 @@ const dailyRows = (appData.teamDailyTracker || []).filter(r => {
  if (f.dateStart || f.dateEnd) return matchesDateRange(r.date, f.dateStart, f.dateEnd);
  return r.date === trackerDate;
 }).sort((a,b) => (b.date||'').localeCompare(a.date||'') || String(a.coachName||'').localeCompare(String(b.coachName||'')));
-const trackerCoachOptions = appData.teamMembers.map(m => `<option value="${esc(m.id)}" ${(trackerEdit?.coachId || trackerCoachFilter)===m.id?'selected':''}>${esc(m.name)}</option>`).join('');
+const trackerCoachOptions = coachDirectory.map(m => `<option value="${esc(m.id)}" ${(trackerEdit?.coachId || trackerCoachFilter)===m.id?'selected':''}>${esc(m.name)}</option>`).join('');
 const trackerPlannedTotal = dailyRows.reduce((n,r)=>n+Number(r.plannedCount||0),0);
 const trackerCompletedTotal = dailyRows.reduce((n,r)=>n+Number(r.completedCount||0),0);
 const trackerCompletionPct = trackerPlannedTotal ? Math.round(trackerCompletedTotal/trackerPlannedTotal*100) : null;
@@ -6902,7 +7621,7 @@ mc.innerHTML = `${renderAssociateSchedulePanel()}
 <div class="space-y-2"><label class="block text-xs font-semibold text-slate-600">Or paste copied table (including headers)</label><textarea id="td-roster-paste" rows="3" placeholder="Agent Name&#9;Supervisor&#9;LOB&#9;LOB&#9;QA" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea><button type="button" onclick="previewPastedTeamRoster()" class="rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-semibold px-3 py-2">Apply pasted assignments</button></div>
 </div>
 ${(window._teamRosterPreview || []).length ? `<div class="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><strong class="text-xs text-indigo-900">Import preview: ${window._teamRosterPreview.length} valid rows</strong><div class="flex flex-wrap items-center gap-2"><select id="td-roster-mode" class="text-xs rounded-lg border border-slate-300 px-2 py-1.5"><option value="merge">Merge / update matching agents</option><option value="replace">Replace existing roster</option></select><button type="button" onclick="commitTeamRosterImport()" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-3 py-1.5">Import ${window._teamRosterPreview.length} rows</button><button type="button" onclick="clearTeamRosterPreview()" class="rounded-lg border border-slate-300 bg-white text-slate-600 text-xs px-3 py-1.5">Cancel</button></div></div><div class="overflow-x-auto max-h-56"><table class="min-w-full text-xs"><thead class="bg-white text-slate-500"><tr><th class="p-2 text-left">Agent Name</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Team / Channel</th><th class="p-2 text-left">QA</th></tr></thead><tbody>${window._teamRosterPreview.slice(0,100).map(r => `<tr class="border-t border-indigo-100"><td class="p-2">${esc(r.agentName)}</td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2">${esc(r.qa)}</td></tr>`).join('')}</tbody></table></div>${window._teamRosterPreview.length > 100 ? `<p class="text-[11px] text-slate-500">Showing first 100 rows in preview; all ${window._teamRosterPreview.length} rows will be imported.</p>` : ''}${(window._teamRosterPreviewErrors || []).length ? `<p class="text-[11px] text-amber-700">${window._teamRosterPreviewErrors.slice(0,5).map(esc).join(' • ')}</p>` : ''}</div>` : ''}
-${(appData.teamRoster || []).length ? `<details class="rounded-xl border border-slate-200 bg-white" ><summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 p-3"><span class="text-xs font-semibold text-slate-800">Manage agent assignments</span><span class="text-[11px] text-slate-500">${visibleRoster.length} of ${appData.teamRoster.length} agents · expand to search or edit</span></summary><div class="border-t border-slate-100 p-3 space-y-3"><div class="flex flex-wrap gap-2"><input value="${esc(f.rosterSearch||'')}" onchange="setTabFilter('team-distribution','rosterSearch',this.value);renderTeamDistribution()" placeholder="Search agent, supervisor, LOB..." class="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"/><select onchange="setTabFilter('team-distribution','rosterCoachFilter',this.value);renderTeamDistribution()" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="All" ${rosterCoachFilter==='All'?'selected':''}>All coaches</option><option value="Unassigned" ${rosterCoachFilter==='Unassigned'?'selected':''}>Unassigned only</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${rosterCoachFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="overflow-x-auto max-h-80"><table class="min-w-full text-xs"><thead class="sticky top-0 bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Channel</th><th class="p-2 text-left">Coach</th></tr></thead><tbody>${visibleRoster.map(r => {const a=(appData.coachAssignments||[]).find(x=>normalizeCoachIdentity(x.agentName)===normalizeCoachIdentity(r.agentName));return `<tr class="border-t border-slate-100"><td class="p-2 font-semibold">${esc(r.agentName)}</td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2"><select onchange="setAgentCoachAssignment('${esc(r.agentName).replace(/'/g, '&#39;')}',this.value)" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">Unassigned</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${a?.coachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></td></tr>`;}).join('')}${!visibleRoster.length?'<tr><td colspan="5" class="p-4 text-center text-slate-400">No agents match these filters.</td></tr>':''}</tbody></table></div></div></details>` : `<p class="text-xs text-slate-400">No team roster uploaded yet.</p>`}
+${(appData.teamRoster || []).length ? `<details class="rounded-xl border border-slate-200 bg-white" ><summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 p-3"><span class="text-xs font-semibold text-slate-800">Manage agent assignments</span><span class="text-[11px] text-slate-500">${visibleRoster.length} of ${appData.teamRoster.length} agents · expand to search or edit</span></summary><div class="border-t border-slate-100 p-3 space-y-3"><div class="flex flex-wrap gap-2"><input value="${esc(f.rosterSearch||'')}" onchange="setTabFilter('team-distribution','rosterSearch',this.value);renderTeamDistribution()" placeholder="Search agent, supervisor, LOB..." class="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"/><select onchange="setTabFilter('team-distribution','rosterCoachFilter',this.value);renderTeamDistribution()" class="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="All" ${rosterCoachFilter==='All'?'selected':''}>All coaches</option><option value="Unassigned" ${rosterCoachFilter==='Unassigned'?'selected':''}>Unassigned only</option>${coachDirectory.map(m=>`<option value="${esc(m.id)}" ${rosterCoachFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="overflow-x-auto max-h-80"><table class="min-w-full text-xs"><thead class="sticky top-0 bg-slate-50 text-slate-500"><tr><th class="p-2 text-left">Agent</th><th class="p-2 text-left">Supervisor</th><th class="p-2 text-left">LOB</th><th class="p-2 text-left">Channel</th><th class="p-2 text-left">Coach</th></tr></thead><tbody>${visibleRoster.map(r => {const a=(appData.coachAssignments||[]).find(x=>normalizeCoachIdentity(x.agentName)===normalizeCoachIdentity(r.agentName));return `<tr class="border-t border-slate-100"><td class="p-2 font-semibold">${esc(r.agentName)}</td><td class="p-2">${esc(r.supervisor)}</td><td class="p-2">${esc(r.lob)}</td><td class="p-2">${esc(r.channel)}</td><td class="p-2"><select onchange="setAgentCoachAssignment('${esc(r.agentName).replace(/'/g, '&#39;')}',this.value)" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">Unassigned</option>${coachDirectory.map(m=>`<option value="${esc(m.id)}" ${a?.coachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></td></tr>`;}).join('')}${!visibleRoster.length?'<tr><td colspan="5" class="p-4 text-center text-slate-400">No agents match these filters.</td></tr>':''}</tbody></table></div></div></details>` : `<p class="text-xs text-slate-400">No team roster uploaded yet.</p>`}
 </div>
 <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
 <div class="flex flex-wrap items-center gap-2">
@@ -6944,7 +7663,7 @@ ${renderWeeklyAuditCompliancePanel({agentNames:trackerAgentNames,admin:true})}
 <section class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
  <div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900 text-sm">Coach Weekly Plan & Progress Tracker</h3><p class="text-xs text-slate-500">Each coach selects an agent and sets that agent's weekly targets for Remote Audits, SBS Audits and Coaching Sessions, then updates completed counts throughout the week. Progress recalculates as soon as completed values change.</p></div><span class="text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-50 text-amber-700 px-3 py-1">Live completion · Calculated from saved records</span></div>
  <div class="flex flex-wrap items-end gap-2">
-  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">VIEW COACH</label><select onchange="setTabFilter('team-distribution','weeklyCoachFilter',this.value);window._coachWeeklyPlanEditId=null;renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-2 text-xs"><option value="All" ${trackerCoachFilter==='All'?'selected':''}>All Coaches</option>${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${trackerCoachFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
+  <div><label class="block text-[10px] font-bold text-slate-500 mb-1">VIEW COACH</label><select onchange="setTabFilter('team-distribution','weeklyCoachFilter',this.value);window._coachWeeklyPlanEditId=null;renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-2 text-xs"><option value="All" ${trackerCoachFilter==='All'?'selected':''}>All Coaches</option>${coachDirectory.map(m=>`<option value="${esc(m.id)}" ${trackerCoachFilter===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
   <div><label class="block text-[10px] font-bold text-slate-500 mb-1">VIEW AGENT</label><select onchange="setTabFilter('team-distribution','weeklyAgentFilter',this.value);window._coachWeeklyPlanEditId=null;renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-2 text-xs"><option value="All" ${(f.weeklyAgentFilter||'All')==='All'?'selected':''}>All Agents</option>${trackerAgentNames.map(n=>`<option value="${esc(n)}" ${(f.weeklyAgentFilter||'All')===n?'selected':''}>${esc(n)}</option>`).join('')}</select></div>
   <div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK FILTER</label><select id="weekly-filter-week" onchange="setTabFilter('team-distribution','weeklyStart',this.value);window._coachWeeklyPlanEditId=null;renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-2 text-xs"><option value="All" ${(f.weeklyStart||'')==='All'?'selected':''}>All available weeks</option>${Array.from(new Set([getMondayDateString(),...(appData.teamWeeklyPlans||[]).map(p=>String(p.weekStart||'')).filter(Boolean)])).sort((a,b)=>b.localeCompare(a)).map(w=>`<option value="${esc(w)}" ${(f.weeklyStart||getMondayDateString())===w?'selected':''}>Week of ${esc(w)}</option>`).join('')}</select></div>
   <div><label class="block text-[10px] font-bold text-slate-500 mb-1">PICK ANY DATE</label><input type="date" id="weekly-filter-start" value="${esc((f.weeklyStart&&f.weeklyStart!=='All')?f.weeklyStart:getMondayDateString())}" onchange="setTabFilter('team-distribution','weeklyStart',this.value?getMondayDateString(this.value):'All');window._coachWeeklyPlanEditId=null;renderTeamDistribution()" class="rounded-lg border border-slate-200 px-2 py-2 text-xs"/></div>
@@ -6955,13 +7674,14 @@ ${renderWeeklyAuditCompliancePanel({agentNames:trackerAgentNames,admin:true})}
  ${(()=>{
    const weekFilter=f.weeklyStart || getMondayDateString();
    const weekStart=weekFilter==='All'?getMondayDateString():weekFilter;
-   const coachId=trackerCoachFilter==='All'?(appData.teamMembers[0]?.id||''):trackerCoachFilter;
+	   const coachId=trackerCoachFilter==='All'?(coachDirectory[0]?.id||''):trackerCoachFilter;
    const weeklyAgentFilter=f.weeklyAgentFilter||'All';
-   const selectedAgentName=weeklyAgentFilter==='All'?(trackerAgentNames[0]||''):weeklyAgentFilter;
    const edit=(appData.teamWeeklyPlans||[]).find(p=>p.id===window._coachWeeklyPlanEditId)||null;
-   const selectedPlan=edit || (weekFilter!=='All' && coachId && selectedAgentName ? getWeeklyPlanForCoach(coachId,selectedAgentName,weekStart):null);
-   const selectedCoachId=selectedPlan?.coachId||coachId;
-   const selectedAgent=selectedPlan?.agentName||selectedAgentName;
+	   const selectedCoachId=String(f.weeklyFormCoachId || edit?.coachId || coachId || '');
+	   const coachAgentNames=getCoachAssignedAgentNames(selectedCoachId);
+	   const selectedAgentName=weeklyAgentFilter==='All'?(coachAgentNames[0]||''):weeklyAgentFilter;
+	   const selectedPlan=edit || (weekFilter!=='All' && selectedCoachId && selectedAgentName ? getWeeklyPlanForCoach(selectedCoachId,selectedAgentName,weekStart):null);
+	   const selectedAgent=(selectedPlan?.agentName && coachAgentNames.some(n=>normalizeCoachIdentity(n)===normalizeCoachIdentity(selectedPlan.agentName))) ? selectedPlan.agentName : (coachAgentNames.some(n=>normalizeCoachIdentity(n)===normalizeCoachIdentity(selectedAgentName)) ? selectedAgentName : (coachAgentNames[0] || ''));
    const plan=selectedPlan||{};
    const planSearch=String(f.weeklySearch||'').trim().toLowerCase();
    const allVisible=(appData.teamWeeklyPlans||[]).filter(p=>(trackerCoachFilter==='All'||p.coachId===trackerCoachFilter)&&(weeklyAgentFilter==='All'||String(p.agentName||'')===weeklyAgentFilter)&&(weekFilter==='All'||p.weekStart===weekStart)&&(!planSearch||`${p.agentName||''} ${p.coachName||''} ${p.notes||''}`.toLowerCase().includes(planSearch))).sort((a,b)=>String(b.weekStart||'').localeCompare(String(a.weekStart||''))||String(a.coachName||'').localeCompare(String(b.coachName||''))||String(a.agentName||'').localeCompare(String(b.agentName||'')));
@@ -6970,11 +7690,11 @@ ${renderWeeklyAuditCompliancePanel({agentNames:trackerAgentNames,admin:true})}
    return `<form id="coach-weekly-plan-form" onsubmit="saveCoachWeeklyPlan(event)" class="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3 space-y-3">
     <input type="hidden" name="entryId" value="${esc(plan.id||'')}"/>
     <div class="flex flex-wrap items-center justify-between gap-2"><div><h4 class="text-xs font-bold text-slate-900">${selectedPlan?'Edit weekly plan':'Create / update weekly plan'}</h4><p class="text-[11px] text-slate-500">Choose a coach and week. Saving again updates the same weekly plan, so it can be maintained during the week.</p></div>${selectedPlan?'<button type="button" onclick="cancelCoachWeeklyPlanEdit()" class="text-xs text-slate-600 underline">Cancel edit</button>':''}</div>
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2"><div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${appData.teamMembers.map(m=>`<option value="${esc(m.id)}" ${selectedCoachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">AGENT</label><select name="agentName" required class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${getCoachAssignedAgentNames(selectedCoachId).map(n=>`<option value="${esc(n)}" ${selectedAgent===n?'selected':''}>${esc(n)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK STARTING</label><input name="weekStart" type="date" required value="${esc(plan.weekStart||weekStart)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div></div>
+		    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2"><div><label class="block text-[10px] font-bold text-slate-500 mb-1">COACH</label><select name="coachId" required onchange="updateWeeklyPlanFormCoach(this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${coachDirectory.map(m=>`<option value="${esc(m.id)}" ${selectedCoachId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">AGENT</label><select name="agentName" required ${coachAgentNames.length?'':'disabled'} class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">${coachAgentNames.length?coachAgentNames.map(n=>`<option value="${esc(n)}" ${selectedAgent===n?'selected':''}>${esc(n)}</option>`).join(''):`<option value="">No assigned team members</option>`}</select></div><div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEK STARTING</label><input name="weekStart" type="date" required value="${esc(plan.weekStart||weekStart)}" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"/></div></div>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-      ${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 bg-white p-3 space-y-2"><strong class="text-xs text-slate-800">${label}</strong><div class="grid grid-cols-2 gap-2"><label class="text-[10px] text-slate-500">Weekly target<input name="${k}Planned" type="number" min="0" step="1" value="${Number(plan[`${k}Planned`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed so far<input name="${k}Completed" type="number" min="0" step="1" value="${Number(qaPlanSourceCounts(plan)[k]||0)}" readonly title="Calculated from saved source records" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label></div><label class="block text-[10px] font-semibold text-slate-600">Calculated progress (%)<input name="${k}Progress" type="number" min="0" max="100" step="1" value="${Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round((qaPlanSourceCounts(plan)[k]||0)/Number(plan[`${k}Planned`]||1)*100)):0}" readonly title="Calculated from saved source records" class="mt-1 w-full rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs"/></label><div class="flex justify-between text-[10px]"><span class="text-slate-500">Entered progress</span><strong id="weekly-${k}-pct">${Number(plan[`${k}Progress`] ?? (Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0))}%</strong></div><div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-${k}-progress" class="h-full bg-indigo-600 rounded-full" style="width:${Number(plan[`${k}Progress`] ?? (Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0))}%"></div></div></div>`).join('')}
+      ${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 bg-white p-3 space-y-2"><strong class="text-xs text-slate-800">${label}</strong><div class="grid grid-cols-2 gap-2"><label class="text-[10px] text-slate-500">Weekly target<input name="${k}Planned" type="number" min="0" step="1" value="${Number(plan[`${k}Planned`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed so far<input name="${k}Completed" type="number" min="0" step="1" value="${Number(plan[`${k}Completed`]||0)}" oninput="previewWeeklyPlanProgress()" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"/></label></div><label class="block text-[10px] font-semibold text-slate-600">Calculated progress (%)<input name="${k}Progress" type="number" min="0" max="100" step="1" value="${Number(plan[`${k}Progress`] ?? (Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0))}" readonly class="mt-1 w-full rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs"/></label><div class="flex justify-between text-[10px]"><span class="text-slate-500">Entered progress</span><strong id="weekly-${k}-pct">${Number(plan[`${k}Progress`] ?? (Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0))}%</strong></div><div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-${k}-progress" class="h-full bg-indigo-600 rounded-full" style="width:${Number(plan[`${k}Progress`] ?? (Number(plan[`${k}Planned`]||0)?Math.min(100,Math.round(Number(plan[`${k}Completed`]||0)/Number(plan[`${k}Planned`]||1)*100)):0))}%"></div></div></div>`).join('')}
     </div>
-    <div class="rounded-lg border border-indigo-200 bg-white p-3 space-y-2"><div class="flex justify-between gap-2"><strong class="text-xs text-slate-800">Overall weekly progress</strong><strong id="weekly-total-pct" class="text-sm text-indigo-700">${progress.pct}%</strong></div><div class="h-3 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-total-progress" class="h-full bg-indigo-600 rounded-full transition-all" style="width:${progress.pct}%"></div></div><p id="weekly-total-count" class="text-[11px] text-slate-500">Source-record progress · ${progress.completed} of ${progress.planned} completed</p></div>
+    <div class="rounded-lg border border-indigo-200 bg-white p-3 space-y-2"><div class="flex justify-between gap-2"><strong class="text-xs text-slate-800">Overall weekly progress</strong><strong id="weekly-total-pct" class="text-sm text-indigo-700">${progress.pct}%</strong></div><div class="h-3 rounded-full bg-slate-100 overflow-hidden"><div id="weekly-total-progress" class="h-full bg-indigo-600 rounded-full transition-all" style="width:${progress.pct}%"></div></div><p id="weekly-total-count" class="text-[11px] text-slate-500">Weekly plan progress · ${progress.completed} of ${progress.planned} completed</p></div>
     <div><label class="block text-[10px] font-bold text-slate-500 mb-1">WEEKLY NOTES / BARRIERS / SUPPORT REQUIRED</label><textarea name="notes" rows="2" placeholder="Explain any gaps, blockers, workload issues, absences, system issues or support required." class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${esc(plan.notes||'')}</textarea></div>
     <button type="submit" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">${selectedPlan?'Save weekly updates':'Save weekly plan'}</button>
    </form>
@@ -6984,7 +7704,7 @@ ${renderWeeklyAuditCompliancePanel({agentNames:trackerAgentNames,admin:true})}
       <div class="flex items-center gap-3 min-w-0"><span class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0"><i data-lucide="user-round" class="w-4 h-4"></i></span><div class="min-w-0"><strong class="block text-xs text-slate-900 truncate">${esc(p.agentName||'Agent not selected')}</strong><p class="text-[10px] text-slate-500">Coach: ${esc(p.coachName||p.coachId)} · Week: ${esc(p.weekStart)}</p><p class="text-[10px] text-slate-400">Last edited: ${p.updatedAt?esc(new Date(p.updatedAt).toLocaleString()):'Not available'}${p.updatedBy?' · by '+esc(p.updatedBy):''}</p></div></div>
       <div class="flex items-center gap-3"><span class="text-xs font-bold text-indigo-700">${pr.pct}% overall</span><span class="text-[10px] text-slate-500 group-open:hidden">Expand</span><span class="text-[10px] text-slate-500 hidden group-open:inline">Collapse</span><i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180"></i></div>
     </summary>
-    <div class="border-t border-slate-100 p-3 space-y-3"><div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 p-2"><strong class="text-[10px]">${label}</strong><div class="grid grid-cols-2 gap-2 mt-2"><label class="text-[10px] text-slate-500">Target<input id="wp-${esc(p.id)}-${k}-planned" type="number" min="0" step="1" value="${Number(p[k+'Planned']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed<input id="wp-${esc(p.id)}-${k}-completed" type="number" min="0" step="1" value="${Number(qaPlanSourceCounts(p)[k]||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="col-span-2 text-[10px] text-slate-600 font-semibold">Calculated progress (%)<input id="wp-${esc(p.id)}-${k}-progress" type="number" min="0" max="100" step="1" value="${Number(p[k+'Planned']||0)?Math.min(100,Math.round((qaPlanSourceCounts(p)[k]||0)/Number(p[k+'Planned']||1)*100)):0}" readonly title="Calculated from saved source records" class="mt-1 w-full rounded-md border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs"/></label></div></div>`).join('')}</div>
+    <div class="border-t border-slate-100 p-3 space-y-3"><div class="grid grid-cols-1 sm:grid-cols-3 gap-2">${[['remote','Remote Audits'],['sbs','SBS Audits'],['coaching','Coaching Sessions']].map(([k,label])=>`<div class="rounded-lg border border-slate-200 p-2"><strong class="text-[10px]">${label}</strong><div class="grid grid-cols-2 gap-2 mt-2"><label class="text-[10px] text-slate-500">Target<input id="wp-${esc(p.id)}-${k}-planned" type="number" min="0" step="1" value="${Number(p[k+'Planned']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="text-[10px] text-slate-500">Completed<input id="wp-${esc(p.id)}-${k}-completed" type="number" min="0" step="1" value="${Number(p[k+'Completed']||0)}" class="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"/></label><label class="col-span-2 text-[10px] text-slate-600 font-semibold">Calculated progress (%)<input id="wp-${esc(p.id)}-${k}-progress" type="number" min="0" max="100" step="1" value="${Number(p[k+'Progress'] ?? (Number(p[k+'Planned']||0)?Math.min(100,Math.round(Number(p[k+'Completed']||0)/Number(p[k+'Planned']||1)*100)):0))}" readonly class="mt-1 w-full rounded-md border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs"/></label></div></div>`).join('')}</div>
     <label class="block text-[10px] font-semibold text-slate-500">NOTES / BARRIERS / SUPPORT REQUIRED<textarea id="wp-${esc(p.id)}-notes" rows="2" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">${esc(p.notes||'')}</textarea></label>
     <div class="flex flex-wrap justify-between items-center gap-2"><div class="flex flex-wrap gap-3"><button type="button" onclick="editCoachWeeklyPlan('${esc(p.id)}')" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-indigo-700 text-xs font-semibold">Edit plan</button><button type="button" onclick="saveCoachWeeklyPlanCard('${esc(p.id)}')" class="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-4 py-2">Save tracker updates</button></div><button type="button" onclick="deleteCoachWeeklyPlan('${esc(p.id)}')" class="text-rose-600 underline text-xs">Delete plan</button></div></div>
    </details>`}).join(''):'<p class="text-xs text-slate-400 rounded-lg border border-dashed p-4 text-center">No weekly plans match the selected associate and date filters.</p>'}
@@ -7056,7 +7776,10 @@ ${kpiTile('Triads Completed', triadsCnt.toLocaleString(), 'Coaching sessions', '
 </div>
 <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex items-center justify-between">
 <div><h4 class="font-bold text-slate-900">${esc(m.name)}</h4><p class="text-xs text-slate-500">${esc(m.role)} • ${esc(m.email)}</p></div>
+<div class="flex flex-wrap gap-2">
 <button onclick="navigateTo('kpi-${m.id}')" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Open 12-KPI Scorecard →</button>
+<button onclick="navigateTo('triad-${m.id}')" class="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold">Open Triads →</button>
+</div>
 </div>`;
 if (window.lucide) lucide.createIcons();
 }
@@ -7075,12 +7798,9 @@ mc.innerHTML = `
 <button onclick="generateExecutiveTeamPdf('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd)" class="px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm">Download Team PDF Summary</button>
 <button onclick="openEmailPdfSummaryModal('${hasRange ? 'Custom' : 'All'}', getTabFilter('reports').dateStart, getTabFilter('reports').dateEnd, '')" class="px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5"><i data-lucide="mail" class="w-3.5 h-3.5"></i> Email PDF Summary</button>
 <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-<div><p class="text-xs font-bold text-slate-800">Force Delete &amp; Reset Workspace</p><p class="text-[11px] text-slate-500">Permanently wipe all entered data locally &amp; in Supabase Cloud</p></div>
+<div><p class="text-xs font-bold text-slate-800">Reset Workspace</p><p class="text-[11px] text-slate-500">Clear local browser data or the connected Supabase workspace namespace</p></div>
 <div class="flex items-center gap-2">
 <button onclick="openConfirmResetModal()" class="px-3 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold">Reset Options</button>
-<button onclick="openForceDeleteModal()" class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm">
-<i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Force Delete All Data
-</button>
 </div>
 </div>
 </div>
@@ -7163,6 +7883,7 @@ ${sbStatus.connected ? `<button onclick="closeModal(); resetCleanWorkspace(true)
 function renderSettingsView() {
 const mc = document.getElementById('main-content');
 const isAdmin = appData.config.currentUserRole === 'Admin';
+const coachDirectory = getCoachDirectory();
 mc.innerHTML = `
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
 <!-- Supabase Cloud Sync & 10k Bulk Storage Card -->
@@ -7191,14 +7912,18 @@ ${sbStatus.connected ? `
 ${kpiTile('Connection Status', sbStatus.connected ? 'Connected' : 'Local Mode', sbStatus.connected ? `Workspace: ${sbConfig.workspaceId}` : 'IndexedDB High-Capacity', sbStatus.connected ? 'text-emerald-600' : 'text-slate-700')}
 ${kpiTile('Stored QA Evaluations', appData.rawEvaluations.length.toLocaleString(), 'Supports 10,000+ per upload', 'text-indigo-600')}
 ${kpiTile('Stored ATA Audits', appData.ataAudits.length.toLocaleString(), 'Supports 10,000+ per upload', 'text-emerald-600')}
-${kpiTile('Calibrations & KPIs', `${appData.calibrations.length} / ${appData.kpis.length}`, 'Synced in workspace state', 'text-amber-600')}
+${kpiTile('Calibrations & KPIs', `${appData.calibrations.length} / ${appData.kpis.length}`, 'Dedicated Supabase sync ready', 'text-amber-600')}
 </div>
 </div>
 <!-- QA Team Roster -->
 <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-<h3 class="font-bold text-slate-900 text-sm">QA Team Roster (Scalable)</h3>
+<h3 class="font-bold text-slate-900 text-sm">Coach Directory &amp; QA Team Roster</h3>
 <div class="space-y-2">
-${appData.teamMembers.map((m) => isAdmin && m.role === 'Coach' ? `<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"><div class="flex items-center justify-between"><strong class="text-xs text-slate-800">${esc(m.name)}</strong><span class="text-indigo-600 font-bold text-[11px]">Coach</span></div><div class="grid grid-cols-1 sm:grid-cols-2 gap-2"><input id="team-member-name-${esc(m.id)}" type="text" value="${esc(m.name)}" placeholder="Coach name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"/><input id="team-member-email-${esc(m.id)}" type="email" value="${esc(m.email || '')}" placeholder="Coach email" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"/></div><div class="flex justify-end"><button type="button" onclick="updateCoachMember('${esc(m.id)}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save Coach Details</button></div></div>` : `<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 flex justify-between text-xs"><div><strong>${esc(m.name)}</strong><p class="text-slate-500">${esc(m.role)}${m.email ? ` · ${esc(m.email)}` : ''}</p></div><span class="text-indigo-600 font-bold">Active</span></div>`).join('')}
+${coachDirectory.map((m) => isAdmin ? `<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"><div class="flex items-center justify-between"><strong class="text-xs text-slate-800">${esc(m.name)}</strong><span class="text-indigo-600 font-bold text-[11px]">Coach</span></div><div class="grid grid-cols-1 sm:grid-cols-2 gap-2"><input id="team-member-name-${esc(m.id)}" type="text" value="${esc(m.name)}" placeholder="Coach name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"/><input id="team-member-email-${esc(m.id)}" type="email" value="${esc(m.email || '')}" placeholder="Coach email" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"/></div><div class="flex justify-end gap-2"><button type="button" onclick="removeCoachMember('${esc(m.id)}')" class="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 text-xs">Remove Coach</button><button type="button" onclick="updateCoachMember('${esc(m.id)}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Save Coach Details</button></div></div>` : `<div class="p-3 rounded-lg bg-slate-50 border border-slate-200 flex justify-between text-xs"><div><strong>${esc(m.name)}</strong><p class="text-slate-500">Coach${m.email ? ` · ${esc(m.email)}` : ''}</p></div><span class="text-indigo-600 font-bold">Active</span></div>`).join('') || '<p class="text-xs text-slate-500">No coaches configured yet.</p>'}
+</div>
+${isAdmin ? `<form onsubmit="addCoachMember(event)" class="grid grid-cols-1 sm:grid-cols-3 gap-2"><input id="coach-new-name" type="text" required placeholder="New coach name..." class="rounded-lg border border-slate-300 px-3 py-2 text-xs" /><input id="coach-new-email" type="email" required placeholder="Coach email..." class="rounded-lg border border-slate-300 px-3 py-2 text-xs" /><button type="submit" class="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Add Coach</button></form>` : ''}
+<div class="space-y-2">
+<p class="text-[11px] text-slate-500">Coach dropdowns across ATA, Team Distribution, and Profiles now read from the coach directory above.</p>
 </div>
 <form onsubmit="addTeamMember(event)" class="flex gap-2">
 <input id="set-mem-name" type="text" required placeholder="New QA member name..." class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -7269,11 +7994,49 @@ async function updateCoachMember(id) {
   member.name = name;
   member.email = email;
   saveState();
-  if (sbClient && sbConfig.autoSync) {
+  if (sbClient) {
     await syncCoachPlanningToSupabase(true);
   }
   renderApp();
   showToast(`${name}'s coach profile was updated.`);
+}
+async function addCoachMember(e) {
+  e.preventDefault();
+  if (appData.config.currentUserRole !== 'Admin') return showToast('Admin role required.', 'error');
+  const name = document.getElementById('coach-new-name')?.value.trim();
+  const email = normalizeCoachIdentity(document.getElementById('coach-new-email')?.value);
+  const id = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  if (!name || !email || !id) return showToast('Enter a valid coach name and email address.', 'error');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showToast('Enter a valid coach email address.', 'error');
+  if ((appData.teamMembers || []).some(m => String(m.id) === id)) return showToast('A coach with that id already exists.', 'warning');
+  if ((appData.teamMembers || []).some(m => normalizeCoachIdentity(m.email) === email)) return showToast('That email is already assigned in the workspace.', 'warning');
+  appData.teamMembers.push({ id, name, email, role: 'Coach', focus: 'Team Supervisor', avatarBg: 'bg-indigo-600' });
+  saveState();
+  if (sbClient) await syncCoachPlanningToSupabase(true);
+  renderApp();
+  showToast(`${name} added to the coach directory.`);
+}
+async function removeCoachMember(id) {
+  if (appData.config.currentUserRole !== 'Admin') return showToast('Admin role required.', 'error');
+  const coach = findCoachDirectoryEntry(id);
+  if (!coach) return showToast('Coach profile not found.', 'error');
+  if (!confirm(`Remove coach ${coach.name}? This also removes their coach assignments and saved coach planning rows.`)) return;
+  appData.teamMembers = (appData.teamMembers || []).filter(m => String(m.id) !== String(coach.id));
+  appData.coachAssignments = (appData.coachAssignments || []).filter(row => String(row.coachId) !== String(coach.id));
+  appData.teamWeeklyPlans = (appData.teamWeeklyPlans || []).filter(row => String(row.coachId) !== String(coach.id));
+  appData.teamDailyTracker = (appData.teamDailyTracker || []).filter(row => String(row.coachId) !== String(coach.id));
+  (appData.agentProfiles || []).forEach(profile => { if (String(profile.coachId || '') === String(coach.id)) profile.coachId = ''; });
+  (appData.teamDistribution || []).forEach(row => { if (String(row.coachId || '') === String(coach.id)) row.coachId = ''; });
+  saveState();
+  if (sbClient && qaAuthUser) {
+    const ws = sbConfig.workspaceId || 'default';
+    await sbClient.from('qa_coach_profiles').delete().eq('workspace_id', ws).eq('id', String(coach.id));
+    await sbClient.from('qa_coach_agent_assignments').delete().eq('workspace_id', ws).eq('coach_id', String(coach.id));
+    await sbClient.from('qa_coach_weekly_plans').delete().eq('workspace_id', ws).eq('coach_id', String(coach.id));
+    await sbClient.from('qa_coach_daily_tracker').delete().eq('workspace_id', ws).eq('coach_id', String(coach.id));
+  }
+  renderApp();
+  showToast(`${coach.name} was removed from the coach directory.`);
 }
 
 function addTeamMember(e) {
@@ -7294,8 +8057,14 @@ showToast(`${name} added with 12-KPI Weighted Scorecard!`);
 function renderApp() {
 try {
 const allowed = getAllowedTabsForCurrentUser();
-const permitted = appData.config.currentUserRole === 'Admin' || allowed.includes(uiState.activeNav) || (uiState.activeNav.startsWith('kpi-') && allowed.includes('kpi'));
-if (!permitted) uiState.activeNav = appData.config.currentUserRole === 'Admin' ? 'overview' : (allowed[0] || '');
+const permitted = canAccessNavItem(uiState.activeNav, allowed);
+	if (!permitted) {
+	  const visibleCoachTabs = getVisibleCoachTabsForCurrentUser();
+	  uiState.activeNav = appData.config.currentUserRole === 'Admin' ? 'overview' :
+	    (allowed[0] === 'kpi' && visibleCoachTabs[0] ? `kpi-${visibleCoachTabs[0].id}` :
+	    ((allowed[0] === 'triads' || allowed[0] === 'kpi') && visibleCoachTabs[0] ? `triad-${visibleCoachTabs[0].id}` :
+	    (allowed[0] || '')));
+	}
 destroyAllCharts();
 renderSidebar();
 if (appData.config.currentUserRole !== 'Admin' && !allowed.length) {
@@ -7306,6 +8075,10 @@ if (appData.config.currentUserRole !== 'Admin' && !allowed.length) {
 document.getElementById('page-title').textContent = getPageTitle();
 if (uiState.activeNav.startsWith('kpi-')) {
 renderIndividualKpis(uiState.activeNav.replace('kpi-', ''));
+} else if (uiState.activeNav === 'triad-audit-admin') {
+renderAdminTriadAuditView();
+} else if (uiState.activeNav.startsWith('triad-')) {
+renderIndividualTriads(uiState.activeNav.replace('triad-', ''));
 } else {
 switch (uiState.activeNav) {
 case 'overview': renderOverview(); break;
@@ -7364,7 +8137,7 @@ function cleanExcludedWorkspaceRecords() {
   });
 }
 cleanExcludedWorkspaceRecords();
-function coachName(coachId) { return appData.teamMembers.find(m => m.id === coachId)?.name || 'Unassigned'; }
+function coachName(coachId) { return findCoachDirectoryEntry(coachId)?.name || 'Unassigned'; }
 function agentAuditRows(agentName) {
   const n = String(agentName || '').trim().toLowerCase();
   return (appData.rawEvaluations || []).filter(r => !isExcludedEvaluation(r) && String(r.agentName || '').trim().toLowerCase() === n);
@@ -7385,10 +8158,11 @@ function agentSbsCount(profile) {
   return agentSbsRows(profile.name).filter(r => r.sbsCompleted || /^(completed|complete|done|closed)$/i.test(String(r.status || ''))).length;
 }
 function renderAgentProfilesPanel(coachId, compact = false) {
+  const coachDirectory = getCoachDirectory();
   const agents = agentProfileStore().filter(a => a.coachId === coachId);
   const selectedId = uiState.selectedAgentProfileId;
   const selected = agents.find(a => a.id === selectedId);
-  const coachOptions = appData.teamMembers.map(m => `<option value="${esc(m.id)}" ${m.id===coachId?'selected':''}>${esc(m.name)}</option>`).join('');
+  const coachOptions = coachDirectory.map(m => `<option value="${esc(m.id)}" ${m.id===coachId?'selected':''}>${esc(m.name)}</option>`).join('');
   const agentButtons = agents.map(a => `<button type="button" onclick="uiState.selectedAgentProfileId='${a.id}'; renderApp()" class="px-3 py-2 rounded-lg border text-xs font-semibold ${selected?.id===a.id?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'}">${esc(a.name)} <span class="opacity-60">→</span></button>`).join('');
   let detail = '';
   if (selected) {
@@ -7523,7 +8297,8 @@ renderIndividualKpis = function(memberId) { renderCoachKpisBase(memberId); const
 // Individual Performance landing page now acts as coach roster + agent profile workspace.
 renderProfilesView = function() {
   const mc=document.getElementById('main-content'), f=getTabFilter('profiles');
-  const coach=appData.teamMembers.find(x=>x.id===uiState.selectedProfileId)||appData.teamMembers[0];
+  const coachDirectory = getVisibleCoachTabsForCurrentUser();
+  const coach=coachDirectory.find(x=>x.id===uiState.selectedProfileId)||coachDirectory[0];
   if(!coach){mc.innerHTML='<div class="p-5 bg-white rounded-xl border text-sm text-slate-500">No coach profiles are configured. Add a QA coach in Settings.</div>';return;}
   const allAgents=agentProfileStore();
   const profileFilter=getTabFilter('profiles');
@@ -7531,8 +8306,8 @@ renderProfilesView = function() {
   const coachSbsRows=appData.rawEvaluations.filter(e=>!isExcludedEvaluation(e)&&isSbsAuditRow(e)&&matchesDateRange(e.date,profileFilter.dateStart,profileFilter.dateEnd));
   const coachSbsDone=coachSbsRows.filter(e=>e.sbsCompleted||/^(completed|complete|done|closed)$/i.test(String(e.status||''))).length;
   const coachSbsPct=coachSbsRows.length?Math.round(coachSbsDone/coachSbsRows.length*1000)/10:null;
-  mc.innerHTML=`<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900">Individual Performance — Coach & Agent Profiles</h3><p class="text-xs text-slate-500">Select a coach to manage assigned agents and review their development records.</p></div>${tabYearSelectHtml('profiles','renderProfilesView()',true)}
-    <div class="flex items-center gap-2"><input aria-label="From date" type="date" value="${esc(profileFilter.dateStart||'')}" onchange="setTabFilter('profiles','dateStart',this.value); renderProfilesView()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><input aria-label="To date" type="date" value="${esc(profileFilter.dateEnd||'')}" onchange="setTabFilter('profiles','dateEnd',this.value); renderProfilesView()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><button onclick="setTabFilter('profiles','dateStart','');setTabFilter('profiles','dateEnd','');renderProfilesView()" class="text-xs border rounded-lg px-2 py-1.5">Clear</button></div></div><div class="flex flex-wrap gap-2">${appData.teamMembers.map(x=>`<button onclick="uiState.selectedProfileId='${x.id}'; uiState.selectedAgentProfileId=null; renderProfilesView()" class="px-4 py-2 rounded-lg text-xs font-bold border ${x.id===coach.id?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(x.name)}</button>`).join('')}</div><div class="grid grid-cols-2 md:grid-cols-4 gap-2">${kpiTile('Assigned Agents',allAgents.filter(a=>a.coachId===coach.id).length,'Current coach roster','text-indigo-600')}${kpiTile('Coaching Sessions',coachAgents.reduce((n,a)=>n+(a.coaching||[]).filter(x=>String(x.type||'Coaching').toLowerCase()!=='sbs'&&matchesDateRange(x.date,profileFilter.dateStart,profileFilter.dateEnd)).length,0),'Logged coaching only','text-amber-600')}${kpiTile('SBS Completion',coachSbsPct===null?'—':coachSbsPct+'%',`${coachSbsDone}/${coachSbsRows.length} imported SBS / Remote audits`,'text-sky-600')}${kpiTile('Open Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status!=='Completed').length,0),'Follow-ups','text-rose-600')}${kpiTile('Completed Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status==='Completed').length,0),'Closed follow-ups','text-emerald-600')}</div><div class="flex justify-end"><button onclick="navigateTo('kpi-${coach.id}')" class="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Open Coach KPI & Triad Tab →</button></div></div>${renderAgentProfilesPanel(coach.id)}`;
+	  mc.innerHTML=`<div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3"><div class="flex flex-wrap items-center justify-between gap-2"><div><h3 class="font-bold text-slate-900">Individual Performance — Coach & Agent Profiles</h3><p class="text-xs text-slate-500">Select a coach to manage assigned agents and review their development records.</p></div>${tabYearSelectHtml('profiles','renderProfilesView()',true)}
+	    <div class="flex items-center gap-2"><input aria-label="From date" type="date" value="${esc(profileFilter.dateStart||'')}" onchange="setTabFilter('profiles','dateStart',this.value); renderProfilesView()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><input aria-label="To date" type="date" value="${esc(profileFilter.dateEnd||'')}" onchange="setTabFilter('profiles','dateEnd',this.value); renderProfilesView()" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs"/><button onclick="setTabFilter('profiles','dateStart','');setTabFilter('profiles','dateEnd','');renderProfilesView()" class="text-xs border rounded-lg px-2 py-1.5">Clear</button></div></div><div class="flex flex-wrap gap-2">${coachDirectory.map(x=>`<button onclick="uiState.selectedProfileId='${x.id}'; uiState.selectedAgentProfileId=null; renderProfilesView()" class="px-4 py-2 rounded-lg text-xs font-bold border ${x.id===coach.id?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-700 border-slate-200'}">${esc(x.name)}</button>`).join('')}</div><div class="grid grid-cols-2 md:grid-cols-4 gap-2">${kpiTile('Assigned Agents',allAgents.filter(a=>a.coachId===coach.id).length,'Current coach roster','text-indigo-600')}${kpiTile('Coaching Sessions',coachAgents.reduce((n,a)=>n+(a.coaching||[]).filter(x=>String(x.type||'Coaching').toLowerCase()!=='sbs'&&matchesDateRange(x.date,profileFilter.dateStart,profileFilter.dateEnd)).length,0),'Logged coaching only','text-amber-600')}${kpiTile('SBS Completion',coachSbsPct===null?'—':coachSbsPct+'%',`${coachSbsDone}/${coachSbsRows.length} imported SBS / Remote audits`,'text-sky-600')}${kpiTile('Open Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status!=='Completed').length,0),'Follow-ups','text-rose-600')}${kpiTile('Completed Actions',allAgents.filter(a=>a.coachId===coach.id).reduce((n,a)=>n+(a.actions||[]).filter(x=>x.status==='Completed').length,0),'Closed follow-ups','text-emerald-600')}</div><div class="flex justify-end gap-2"><button onclick="navigateTo('kpi-${coach.id}')" class="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Open Coach KPI Tab →</button><button onclick="navigateTo('triad-${coach.id}')" class="px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold">Open Coach Triads Tab →</button></div></div>${renderAgentProfilesPanel(coach.id)}`;
   if(window.lucide)lucide.createIcons();
 };
 
@@ -8055,7 +8830,7 @@ async function loadCoachPlanningFromSupabase() {
         agentName: String(profile.name || profile.agentName || profile.agent_name).trim()
       }));
 
-    const coachName = id => (appData.teamMembers || []).find(m => String(m.id) === String(id))?.name || String(id || '');
+    const coachName = id => findCoachDirectoryEntry(id)?.name || String(id || '');
     appData.teamWeeklyPlans = (planResult.data || []).map(row => ({
       id: row.id, coachId: String(row.coach_id || ''), coachName: coachName(row.coach_id),
       agentName: row.agent_name || '', weekStart: row.week_start, weekEnd: row.week_end,
@@ -8269,7 +9044,7 @@ async function syncAgentProfilesToSupabase(silent = false) {
     const ws = sbConfig.workspaceId || 'default';
     const isAdmin = appData.config.currentUserRole === 'Admin' || qaIsWorkspaceAdmin;
     const email = normalizeCoachIdentity(qaAuthUser.email);
-    const ownCoach = (appData.teamMembers || []).find(m => normalizeCoachIdentity(m.email) === email);
+    const ownCoach = findCoachDirectoryEntry(email);
     const rows = (appData.agentProfiles || []).filter(p => isAdmin || (ownCoach && String(p.coachId || '') === String(ownCoach.id))).map(p => ({
       id: String(p.id || p.agentId || 'profile-' + hashFingerprint(p.name || p.agentName || JSON.stringify(p))),
       workspace_id: ws, coach_id: String(p.coachId || ''),
@@ -8578,7 +9353,7 @@ function qaImportExistingAssociates() {
   return changed;
 }
 function qaAssociateCoachName(id) {
-  return (appData.teamMembers || []).find(m => String(m.id) === String(id))?.name || 'Unassigned';
+  return findCoachDirectoryEntry(id)?.name || 'Unassigned';
 }
 async function qaSyncAssociates(silent=true) {
   if (!sbClient || !qaAuthUser) return false;
@@ -8867,31 +9642,34 @@ function qaPlanSourceCounts(plan) {
 function weeklyPlanProgress(plan) {
   const fields = ['remote','sbs','coaching'];
   const actual = qaPlanSourceCounts(plan || {});
+  const manualCompleted = Object.fromEntries(fields.map(k => [k, Math.max(0, Number(plan?.[`${k}Completed`] || 0))]));
+  const useManualCompleted = fields.some(k => Number(plan?.[`${k}Completed`] || 0) > 0) ||
+    fields.every(k => plan?.[`${k}Completed`] !== undefined);
   const planned = fields.reduce((n,k)=>n+Math.max(0,Number(plan?.[`${k}Planned`]||0)),0);
-  const completed = fields.reduce((n,k)=>n+actual[k],0);
+  const completed = fields.reduce((n,k)=>n+(useManualCompleted ? manualCompleted[k] : actual[k]),0);
   const percentages = fields.map(k => {
     const target = Math.max(0,Number(plan?.[`${k}Planned`]||0));
-    return target ? Math.min(100,Math.round(actual[k] / target * 100)) : 0;
+    const done = useManualCompleted ? manualCompleted[k] : actual[k];
+    return target ? Math.min(100,Math.round(done / target * 100)) : 0;
   });
-  return { planned, completed, pct: planned ? Math.round(completed / planned * 100) : Math.round(percentages.reduce((a,b)=>a+b,0)/fields.length), actual };
+  return { planned, completed, pct: planned ? Math.round(completed / planned * 100) : Math.round(percentages.reduce((a,b)=>a+b,0)/fields.length), actual, manualCompleted, useManualCompleted };
 }
 function previewWeeklyPlanProgress() {
   const form = document.getElementById('coach-weekly-plan-form'); if (!form) return;
   const fields = ['remote','sbs','coaching']; let plannedTotal=0, completedTotal=0;
   fields.forEach(k => {
     const planned = Math.max(0, Number(form.elements[`${k}Planned`]?.value || 0));
-    const done = Number(qaPlanSourceCounts({coachId:form.elements.coachId?.value,agentName:form.elements.agentName?.value,weekStart:form.elements.weekStart?.value})[k] || 0);
+    const done = Math.max(0, Number(form.elements[`${k}Completed`]?.value || 0));
     plannedTotal += planned; completedTotal += done;
     const pct = planned ? Math.min(100,Math.round(done/planned*100)) : 0;
     const bar=document.getElementById(`weekly-${k}-progress`), label=document.getElementById(`weekly-${k}-pct`);
     if(bar) bar.style.width=pct+'%'; if(label) label.textContent=pct+'%';
-    if(form.elements[`${k}Completed`]) form.elements[`${k}Completed`].value=done;
     if(form.elements[`${k}Progress`]) form.elements[`${k}Progress`].value=pct;
   });
   const pct=plannedTotal?Math.round(completedTotal/plannedTotal*100):0;
   const bar=document.getElementById('weekly-total-progress'), label=document.getElementById('weekly-total-pct'), total=document.getElementById('weekly-total-count');
   if(bar) bar.style.width=pct+'%'; if(label) label.textContent=pct+'%';
-  if(total) total.textContent=`Calculated from saved records · ${completedTotal} of ${plannedTotal} completed`;
+  if(total) total.textContent=`Weekly plan progress · ${completedTotal} of ${plannedTotal} completed`;
 }
 function refreshWeeklyPlanProgressInMemory() {
   (appData.teamWeeklyPlans || []).forEach(plan => {
@@ -8955,8 +9733,27 @@ function subscribeCoachPlanningRealtime() {
 }
 
 const _qaDashboardWithWeeklyProgress = renderQaDashboard;
+async function ensureSharedQaDashboardEvaluations() {
+  if (!sbClient || !qaAuthUser || window._qaDashboardSharedRefreshBusy) return;
+  const refreshToken = `${sbConfig.workspaceId || 'default'}::${qaAuthUser.id || qaAuthUser.email || 'anon'}`;
+  if (window._qaDashboardSharedRefreshDoneFor === refreshToken) return;
+  window._qaDashboardSharedRefreshBusy = true;
+  const beforeSignature = `${(appData.rawEvaluations || []).length}|${appData.rawEvaluations?.[0]?.id || ''}|${appData.rawEvaluations?.slice(-1)?.[0]?.id || ''}`;
+  try {
+    const ok = await loadEvaluationsForComplianceFromSupabase();
+    if (!ok) return;
+    window._qaDashboardSharedRefreshDoneFor = refreshToken;
+    const afterSignature = `${(appData.rawEvaluations || []).length}|${appData.rawEvaluations?.[0]?.id || ''}|${appData.rawEvaluations?.slice(-1)?.[0]?.id || ''}`;
+    if (uiState.activeNav === 'qa-dashboard' && afterSignature !== beforeSignature) renderQaDashboard();
+  } catch (err) {
+    console.warn('Could not refresh shared QA Dashboard data:', err);
+  } finally {
+    window._qaDashboardSharedRefreshBusy = false;
+  }
+}
 renderQaDashboard = function() {
   _qaDashboardWithWeeklyProgress();
+  if (uiState.activeNav === 'qa-dashboard') ensureSharedQaDashboardEvaluations();
   const root = document.getElementById('main-content'); if (!root) return;
   const week = getMondayDateString();
   const role = appData.config.currentUserRole;
@@ -9084,12 +9881,12 @@ syncCoachPlanningToSupabase = async function(silent=false){
     qaAuthUser = session.user || qaAuthUser;
     const email = normalizeCoachIdentity(session.user?.email || qaAuthUser?.email || '');
     const isAdmin = !!qaIsWorkspaceAdmin || appData.config.currentUserRole === 'Admin';
-    const ownCoach = (appData.teamMembers||[]).find(m => normalizeCoachIdentity(m.email)===email) || (typeof getActiveCoachContext==='function' ? getActiveCoachContext()?.coach : null);
+    const ownCoach = findCoachDirectoryEntry(email) || (typeof getActiveCoachContext==='function' ? getActiveCoachContext()?.coach : null);
     if (!isAdmin && !ownCoach) return fail('Could not match your signed-in email to a coach profile. Ask the admin to verify the coach email in Team Members. Signed in as: ' + (email || '(email unavailable)'));
     const ws = sbConfig.workspaceId || 'default';
     const check = async (label, query) => { const result = await query; if (result?.error) throw new Error(label + ': ' + result.error.message + (result.error.code ? ' [code ' + result.error.code + ']' : '')); };
     if (isAdmin) {
-      const profiles = (appData.teamMembers||[]).filter(m=>m.id&&m.email).map(m=>({id:String(m.id),workspace_id:ws,coach_name:String(m.name||''),coach_email:normalizeCoachIdentity(m.email),updated_at:new Date().toISOString()}));
+      const profiles = getCoachDirectory().filter(m=>m.id&&m.email).map(m=>({id:String(m.id),workspace_id:ws,coach_name:String(m.name||''),coach_email:normalizeCoachIdentity(m.email),updated_at:new Date().toISOString()}));
       if (profiles.length) await check('Saving coach profiles', sbClient.from('qa_coach_profiles').upsert(profiles,{onConflict:'workspace_id,id'}));
       // The database enforces UNIQUE(workspace_id, coach_id, agent_name).
       // Read existing rows first so we preserve their primary IDs, collapse
@@ -9155,15 +9952,20 @@ async function saveCoachWeeklyPlanCard(id){
   for(const k of ['remote','sbs','coaching']){
     const planned=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-planned')?.value||'0',10)||0);
     const completed=Math.max(0,parseInt(document.getElementById('wp-' + id + '-' + k + '-completed')?.value||'0',10)||0);
-    plan[k + 'Planned']=planned; plan[k + 'Completed']=completed;
-    plan[k + 'Progress']=Math.max(0,Math.min(100,Number(document.getElementById('wp-' + id + '-' + k + '-progress')?.value||0)));
+    plan[k + 'Planned']=planned;
+    plan[k + 'Completed']=completed;
+    plan[k + 'Progress']=planned ? Math.min(100, Math.round(completed / planned * 100)) : 0;
   }
   plan.notes=String(document.getElementById('wp-' + id + '-notes')?.value||'').trim();
   plan.updatedBy=qaAuthUser?.email||'Local user'; plan.updatedAt=new Date().toISOString();
   saveState();
   const synced=await syncCoachPlanningToSupabase(false);
   renderTeamDistribution();
-  if(!synced) showToast('Changes are on this device only. Cloud save failed: '+(sbStatus.error||'Unknown error'),'error');
+  if(!synced) {
+    showToast('Changes are on this device only. Cloud save failed: ' + (sbStatus.error||'Unknown error'),'error');
+    return synced;
+  }
+  showToast('Weekly targets, completed counts, and notes saved.','success');
   return synced;
 };
 
@@ -9217,47 +10019,392 @@ async function saveCoachWeeklyPlanCard(id){
     return normalized;
   };
 
-  // Coaches can view the complete Team Distribution workspace. Existing
-  // coach-specific save handlers still identify the signed-in coach for
-  // self-service plan submission; this changes visibility, not identity.
-  getActiveCoachContext = function() { return null; };
-
-  // Supabase RLS must permit every authenticated workspace coach to read the
-  // shared plans/assignments and update their own rows. The original policies
-  // were coach-scoped on SELECT and could make shared views appear empty.
+  // Supabase setup now keeps shared reads separate from coach/admin writes.
+  // Read access can be workspace-wide, but mutating rows remains scoped by the
+  // base admin/coach policies created earlier in the setup script.
   const _getSupabaseSqlSchemaSharedFix = getSupabaseSqlSchema;
   getSupabaseSqlSchema = function() {
     return _getSupabaseSqlSchemaSharedFix() + `
 
 -- QA SHARED WORKSPACE FIX (run with the main setup script)
--- All authenticated workspace users can view coach assignments and plans.
--- Writes are workspace-scoped; app-level controls identify the submitting coach.
-drop policy if exists "Admins manage coach agent assignments" on public.qa_coach_agent_assignments;
-drop policy if exists "Coaches read own agent assignments" on public.qa_coach_agent_assignments;
+-- Shared reads for planning tables, while writes stay scoped to the existing
+-- admin/coach policies defined in the base schema above.
+drop policy if exists "Authenticated users manage workspace coach assignments" on public.qa_coach_agent_assignments;
 drop policy if exists "Authenticated users read workspace coach assignments" on public.qa_coach_agent_assignments;
 create policy "Authenticated users read workspace coach assignments"
   on public.qa_coach_agent_assignments for select to authenticated
   using (auth.uid() is not null);
-create policy "Authenticated users manage workspace coach assignments"
-  on public.qa_coach_agent_assignments for all to authenticated
-  using (auth.uid() is not null)
-  with check (auth.uid() is not null);
 
-drop policy if exists "Admins manage all weekly plans" on public.qa_coach_weekly_plans;
-drop policy if exists "Coaches manage only assigned-agent weekly plans" on public.qa_coach_weekly_plans;
 drop policy if exists "Authenticated users manage workspace weekly plans" on public.qa_coach_weekly_plans;
-create policy "Authenticated users manage workspace weekly plans"
-  on public.qa_coach_weekly_plans for all to authenticated
+drop policy if exists "Authenticated users read workspace weekly plans" on public.qa_coach_weekly_plans;
+create policy "Authenticated users read workspace weekly plans"
+  on public.qa_coach_weekly_plans for select to authenticated
+  using (auth.uid() is not null);
+
+drop policy if exists "Authenticated users manage workspace daily tracker" on public.qa_coach_daily_tracker;
+drop policy if exists "Authenticated users read workspace daily tracker" on public.qa_coach_daily_tracker;
+create policy "Authenticated users read workspace daily tracker"
+  on public.qa_coach_daily_tracker for select to authenticated
+  using (auth.uid() is not null);
+
+-- Dedicated calibration history.
+create table if not exists public.qa_calibrations (
+  id text not null,
+  workspace_id text not null default 'default',
+  program text not null default '',
+  calibration_date date,
+  calibration_week text not null default '',
+  alignment_score numeric not null default 0,
+  payload jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id)
+);
+create index if not exists idx_qa_calibrations_ws_date
+  on public.qa_calibrations (workspace_id, calibration_date desc);
+alter table public.qa_calibrations enable row level security;
+drop policy if exists "Authenticated users read calibrations" on public.qa_calibrations;
+create policy "Authenticated users read calibrations"
+  on public.qa_calibrations for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Authenticated users manage calibrations" on public.qa_calibrations;
+create policy "Authenticated users manage calibrations"
+  on public.qa_calibrations for all to authenticated
   using (auth.uid() is not null)
   with check (auth.uid() is not null);
 
-drop policy if exists "Admins manage all daily coach tracker rows" on public.qa_coach_daily_tracker;
-drop policy if exists "Coaches manage own daily tracker rows" on public.qa_coach_daily_tracker;
-drop policy if exists "Authenticated users manage workspace daily tracker" on public.qa_coach_daily_tracker;
-create policy "Authenticated users manage workspace daily tracker"
-  on public.qa_coach_daily_tracker for all to authenticated
+-- Dedicated KPI submissions captured from coach KPI tabs.
+create table if not exists public.qa_kpi_submissions (
+  id text not null,
+  workspace_id text not null default 'default',
+  member_id text not null default '',
+  member_name text not null default '',
+  submission_month text not null default '',
+  category text not null default '',
+  kpi_name text not null default '',
+  description text not null default '',
+  target_value numeric,
+  target_text text not null default '',
+  weight numeric not null default 0,
+  inverse boolean not null default false,
+  actual_value numeric,
+  achievement_pct numeric,
+  payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id)
+);
+create index if not exists idx_qa_kpi_submissions_ws_member_month
+  on public.qa_kpi_submissions (workspace_id, member_id, submission_month desc);
+create index if not exists idx_qa_kpi_submissions_ws_updated
+  on public.qa_kpi_submissions (workspace_id, updated_at desc);
+alter table public.qa_kpi_submissions enable row level security;
+drop policy if exists "Authenticated users read KPI submissions" on public.qa_kpi_submissions;
+create policy "Authenticated users read KPI submissions"
+  on public.qa_kpi_submissions for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Authenticated users manage KPI submissions" on public.qa_kpi_submissions;
+create policy "Authenticated users manage KPI submissions"
+  on public.qa_kpi_submissions for all to authenticated
   using (auth.uid() is not null)
   with check (auth.uid() is not null);
+
+-- Dedicated triad scorecard audits.
+create table if not exists public.qa_triad_scorecard_attributes (
+  id text not null,
+  workspace_id text not null default 'default',
+  evaluation text not null default '',
+  description text not null default '',
+  weight numeric not null default 0,
+  sort_order integer not null default 0,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id)
+);
+create index if not exists idx_qa_triad_scorecard_attributes_ws_sort
+  on public.qa_triad_scorecard_attributes (workspace_id, sort_order asc);
+alter table public.qa_triad_scorecard_attributes enable row level security;
+drop policy if exists "Authenticated users read triad scorecard attributes" on public.qa_triad_scorecard_attributes;
+create policy "Authenticated users read triad scorecard attributes"
+  on public.qa_triad_scorecard_attributes for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Authenticated users manage triad scorecard attributes" on public.qa_triad_scorecard_attributes;
+create policy "Authenticated users manage triad scorecard attributes"
+  on public.qa_triad_scorecard_attributes for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+insert into public.qa_triad_scorecard_attributes (workspace_id, id, evaluation, description, weight, sort_order, is_active)
+values
+  ('default', 'prepared', 'Was the coach well prepared? Was the conversation well structured and organized?', 'Did the coach prepare all the points and examples before the session? Structuring the conversation in an easy way to understand, while keeping in mind the coachee level of experience.', 15, 1, true),
+  ('default', 'opening', 'Did the coach correctly open the conversation?', 'Ice breaker, and friendly/professional attitude.', 5, 2, true),
+  ('default', 'self_assessment', 'Did the coach give the coachee the opportunity to express themselves and their areas of improvement?', 'Did the coach ask twice "What went well"? The coach should demonstrate active listening, brainstorm alternatives with the coachee, and ask what could have been done differently.', 25, 3, true),
+  ('default', 'empowerment', 'Did the coach empower the agent during the coaching?', 'Did the coach build accountability, assign a follow-up task for the next 1:1, and relate the numbers to actions the coachee can take for improvement?', 15, 4, true),
+  ('default', 'customer_perspective', 'Did the coach tackle the agent performance from the customer perspective?', 'Advice should put the customer at the center, not only the individual numbers or business needs. Leaders should connect small acts to the broader member experience.', 15, 5, true),
+  ('default', 'summary_support', 'Did the coach summarize the conversation and offer support?', 'Did the coach include required actions, current status, expected performance, and guidance on how the coachee can improve?', 10, 6, true),
+  ('default', 'control', 'Did the coach take control of the conversation, while keeping it a two way discussion?', 'Maintaining the session in control while keeping it interactive and balanced.', 10, 7, true),
+  ('default', 'tone', 'Was the coach tone of voice firm and friendly?', 'Keeping a friendly, yet professional, tone of voice throughout the whole session.', 5, 8, true)
+on conflict (workspace_id, id) do update set
+  evaluation = excluded.evaluation,
+  description = excluded.description,
+  weight = excluded.weight,
+  sort_order = excluded.sort_order,
+  is_active = excluded.is_active,
+  updated_at = now();
+
+create table if not exists public.qa_triad_scorecards (
+  id text not null,
+  workspace_id text not null default 'default',
+  coach_id text not null default '',
+  coach_name text not null default '',
+  audited_by text not null default '',
+  coachee_name text not null default '',
+  audit_date date,
+  total_score numeric not null default 0,
+  max_score numeric not null default 100,
+  score_pct numeric not null default 0,
+  notes text not null default '',
+  payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id)
+);
+create index if not exists idx_qa_triad_scorecards_ws_coach_date
+  on public.qa_triad_scorecards (workspace_id, coach_id, audit_date desc);
+alter table public.qa_triad_scorecards enable row level security;
+drop policy if exists "Authenticated users read triad scorecards" on public.qa_triad_scorecards;
+create policy "Authenticated users read triad scorecards"
+  on public.qa_triad_scorecards for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Authenticated users manage triad scorecards" on public.qa_triad_scorecards;
+create policy "Authenticated users manage triad scorecards"
+  on public.qa_triad_scorecards for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+create table if not exists public.qa_triad_scorecard_submission_items (
+  workspace_id text not null default 'default',
+  submission_id text not null,
+  attribute_id text not null,
+  coach_id text not null default '',
+  coach_name text not null default '',
+  audited_by text not null default '',
+  coachee_name text not null default '',
+  audit_date date,
+  evaluation text not null default '',
+  description text not null default '',
+  weight numeric not null default 0,
+  response text not null default '',
+  earned_score numeric not null default 0,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, submission_id, attribute_id)
+);
+create index if not exists idx_qa_triad_scorecard_submission_items_ws_submission
+  on public.qa_triad_scorecard_submission_items (workspace_id, submission_id, sort_order asc);
+alter table public.qa_triad_scorecard_submission_items enable row level security;
+drop policy if exists "Authenticated users read triad scorecard submission items" on public.qa_triad_scorecard_submission_items;
+create policy "Authenticated users read triad scorecard submission items"
+  on public.qa_triad_scorecard_submission_items for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Authenticated users manage triad scorecard submission items" on public.qa_triad_scorecard_submission_items;
+create policy "Authenticated users manage triad scorecard submission items"
+  on public.qa_triad_scorecard_submission_items for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+-- Dedicated agent development profile storage.
+create table if not exists public.qa_agent_performance_profiles (
+  id text not null,
+  workspace_id text not null default 'default',
+  coach_id text not null default '',
+  agent_id text not null default '',
+  agent_name text not null default '',
+  payload jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id)
+);
+create index if not exists idx_qa_agent_profiles_ws_coach
+  on public.qa_agent_performance_profiles (workspace_id, coach_id);
+alter table public.qa_agent_performance_profiles enable row level security;
+drop policy if exists "Authenticated users read agent performance profiles" on public.qa_agent_performance_profiles;
+create policy "Authenticated users read agent performance profiles"
+  on public.qa_agent_performance_profiles for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Admins manage agent performance profiles" on public.qa_agent_performance_profiles;
+create policy "Admins manage agent performance profiles"
+  on public.qa_agent_performance_profiles for all to authenticated
+  using (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_agent_performance_profiles.workspace_id
+        and lower(trim(a.admin_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_agent_performance_profiles.workspace_id
+        and lower(trim(a.admin_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+  );
+drop policy if exists "Coaches manage own agent performance profiles" on public.qa_agent_performance_profiles;
+create policy "Coaches manage own agent performance profiles"
+  on public.qa_agent_performance_profiles for all to authenticated
+  using (
+    exists (
+      select 1 from public.qa_coach_profiles c
+      where c.workspace_id = qa_agent_performance_profiles.workspace_id
+        and c.id = qa_agent_performance_profiles.coach_id
+        and lower(trim(c.coach_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.qa_coach_profiles c
+      where c.workspace_id = qa_agent_performance_profiles.workspace_id
+        and c.id = qa_agent_performance_profiles.coach_id
+        and lower(trim(c.coach_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+  );
+
+-- Associate directory used by Team Distribution and Performance Profiles.
+create table if not exists public.qa_associates (
+  id text not null,
+  workspace_id text not null default 'default',
+  agent_id text not null default '',
+  associate_name text not null default '',
+  coach_id text not null default '',
+  is_active boolean not null default true,
+  show_in_team_distribution boolean not null default true,
+  show_in_performance_profiles boolean not null default true,
+  source text not null default 'manual',
+  payload jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id)
+);
+create index if not exists idx_qa_associates_ws_coach
+  on public.qa_associates (workspace_id, coach_id);
+alter table public.qa_associates enable row level security;
+drop policy if exists "Authenticated users read associates" on public.qa_associates;
+create policy "Authenticated users read associates"
+  on public.qa_associates for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Workspace admins manage associates" on public.qa_associates;
+create policy "Workspace admins manage associates"
+  on public.qa_associates for all to authenticated
+  using (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_associates.workspace_id
+        and lower(trim(a.admin_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.qa_workspace_admins a
+      where a.workspace_id = qa_associates.workspace_id
+        and lower(trim(a.admin_email)) = lower(trim(auth.jwt() ->> 'email'))
+    )
+  );
+
+-- Server-filtered coach metadata loader used for non-admin sessions.
+create or replace function public.qa_get_coach_workspace_metadata(p_workspace_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  raw_payload jsonb := '{}'::jsonb;
+  current_coach_id text;
+  current_coach_name text;
+  current_coach_email text := lower(trim(coalesce(auth.jwt() ->> 'email', '')));
+  filtered_assignments jsonb := '[]'::jsonb;
+begin
+  select payload
+    into raw_payload
+  from public.qa_workspace_state
+  where workspace_id = p_workspace_id;
+
+  raw_payload := coalesce(raw_payload, '{}'::jsonb);
+
+  select c.id, c.coach_name
+    into current_coach_id, current_coach_name
+  from public.qa_coach_profiles c
+  where c.workspace_id = p_workspace_id
+    and lower(trim(c.coach_email)) = current_coach_email
+  limit 1;
+
+  if current_coach_id is null then
+    return jsonb_build_object(
+      'teamRoster', '[]'::jsonb,
+      'coachAssignments', '[]'::jsonb,
+      'teamWeeklyPlans', '[]'::jsonb,
+      'teamDailyTracker', '[]'::jsonb,
+      'associateSchedule', '[]'::jsonb,
+      'associateScheduleDates', coalesce(raw_payload->'associateScheduleDates', '[]'::jsonb)
+    );
+  end if;
+
+  select coalesce(jsonb_agg(item), '[]'::jsonb)
+    into filtered_assignments
+  from jsonb_array_elements(coalesce(raw_payload->'coachAssignments', '[]'::jsonb)) item
+  where coalesce(item->>'coachId', item->>'coach_id', '') = current_coach_id;
+
+  return raw_payload || jsonb_build_object(
+    'coachAssignments',
+      filtered_assignments,
+    'teamWeeklyPlans',
+      (
+        select coalesce(jsonb_agg(item), '[]'::jsonb)
+        from jsonb_array_elements(coalesce(raw_payload->'teamWeeklyPlans', '[]'::jsonb)) item
+        where coalesce(item->>'coachId', item->>'coach_id', '') = current_coach_id
+      ),
+    'teamDailyTracker',
+      (
+        select coalesce(jsonb_agg(item), '[]'::jsonb)
+        from jsonb_array_elements(coalesce(raw_payload->'teamDailyTracker', '[]'::jsonb)) item
+        where coalesce(item->>'coachId', item->>'coach_id', '') = current_coach_id
+      ),
+    'teamRoster',
+      (
+        select coalesce(jsonb_agg(item), '[]'::jsonb)
+        from jsonb_array_elements(coalesce(raw_payload->'teamRoster', '[]'::jsonb)) item
+        where lower(trim(coalesce(item->>'supervisor', ''))) = lower(trim(coalesce(current_coach_name, '')))
+           or exists (
+             select 1
+             from jsonb_array_elements(filtered_assignments) assign
+             where lower(trim(coalesce(assign->>'agentName', assign->>'agent_name', ''))) =
+                   lower(trim(coalesce(item->>'agentName', item->>'agent_name', item->>'name', '')))
+           )
+      ),
+    'associateSchedule',
+      (
+        select coalesce(jsonb_agg(item), '[]'::jsonb)
+        from jsonb_array_elements(coalesce(raw_payload->'associateSchedule', '[]'::jsonb)) item
+        where exists (
+          select 1
+          from jsonb_array_elements(filtered_assignments) assign
+          where lower(trim(coalesce(assign->>'agentName', assign->>'agent_name', ''))) =
+                lower(trim(coalesce(item->>'agentName', item->>'agent_name', item->>'name', '')))
+        )
+      ),
+    'associateScheduleDates',
+      coalesce(raw_payload->'associateScheduleDates', '[]'::jsonb)
+  );
+end;
+$$;
+grant execute on function public.qa_get_coach_workspace_metadata(text) to authenticated;
+
+do $$ begin
+  alter publication supabase_realtime add table public.qa_calibrations;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table public.qa_agent_performance_profiles;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table public.qa_associates;
+exception when duplicate_object then null; when undefined_object then null; end $$;
 `;
   };
 
@@ -9372,7 +10519,7 @@ create policy "Authenticated users manage workspace daily tracker"
       }));
       appData.teamWeeklyPlans = (p.data || []).map(x => ({
         id:x.id, coachId:x.coach_id,
-        coachName:(appData.teamMembers || []).find(m => String(m.id) === String(x.coach_id))?.name || x.coach_id,
+        coachName:findCoachDirectoryEntry(x.coach_id)?.name || x.coach_id,
         agentName:x.agent_name, weekStart:x.week_start, weekEnd:x.week_end,
         remotePlanned:Number(x.remote_planned || 0), remoteCompleted:Number(x.remote_completed || 0),
         sbsPlanned:Number(x.sbs_planned || 0), sbsCompleted:Number(x.sbs_completed || 0),
@@ -9440,6 +10587,248 @@ create policy "Authenticated users manage workspace daily tracker"
   upsertEvaluationsToSupabase = async function(list, onProgress = null) {
     const clean = (list || []).filter(e => !isExcludedEvaluation(e));
     return await _upsertEvaluationsSharedFix(clean, onProgress);
+  };
+})();
+</script>
+<script>
+(function installSupabaseRuntimeRepairs() {
+  const workspaceId = () => String(sbConfig.workspaceId || 'default');
+  const normalizeEmail = value => normalizeCoachIdentity(value || '');
+  const currentCoach = () => {
+    const email = normalizeEmail(qaAuthUser?.email || '');
+    return email
+      ? (appData.teamMembers || []).find(m => normalizeEmail(m.email) === email) || null
+      : null;
+  };
+  const keepAgentName = (allowedNames, value) => {
+    const key = normalizeCoachIdentity(value || '');
+    return Boolean(key) && allowedNames.has(key);
+  };
+  const coachScopedPayload = payload => {
+    const cloud = payload && typeof payload === 'object' ? payload : {};
+    const coach = currentCoach();
+    const coachId = String(coach?.id || '');
+    const coachName = String(coach?.name || '');
+    const assignments = Array.isArray(cloud.coachAssignments) ? cloud.coachAssignments : [];
+    const allowedNames = new Set();
+
+    assignments.forEach(row => {
+      if (String(row.coachId || row.coach_id || '') === coachId) {
+        allowedNames.add(normalizeCoachIdentity(row.agentName || row.agent_name || ''));
+      }
+    });
+
+    return {
+      ...cloud,
+      teamRoster: (Array.isArray(cloud.teamRoster) ? cloud.teamRoster : []).filter(row =>
+        String(row.coachId || row.coach_id || '') === coachId ||
+        normalizeCoachIdentity(row.supervisor || '') === normalizeCoachIdentity(coachName) ||
+        keepAgentName(allowedNames, row.agentName || row.agent_name || row.name)
+      ),
+      coachAssignments: assignments.filter(row =>
+        String(row.coachId || row.coach_id || '') === coachId
+      ),
+      teamWeeklyPlans: (Array.isArray(cloud.teamWeeklyPlans) ? cloud.teamWeeklyPlans : []).filter(row =>
+        String(row.coachId || row.coach_id || '') === coachId ||
+        keepAgentName(allowedNames, row.agentName || row.agent_name)
+      ),
+      teamDailyTracker: (Array.isArray(cloud.teamDailyTracker) ? cloud.teamDailyTracker : []).filter(row =>
+        String(row.coachId || row.coach_id || '') === coachId
+      ),
+      associateSchedule: (Array.isArray(cloud.associateSchedule) ? cloud.associateSchedule : []).filter(row =>
+        keepAgentName(allowedNames, row.agentName || row.agent_name || row.name)
+      ),
+      associateScheduleDates: Array.isArray(cloud.associateScheduleDates) ? cloud.associateScheduleDates : []
+    };
+  };
+
+  async function fetchPagedRows(table, orderColumn, ascending = false) {
+    const rows = [];
+    let from = 0;
+    const pageSize = Number(SUPABASE_FETCH_PAGE || 1000);
+    while (true) {
+      let query = sbClient.from(table).select('*').eq('workspace_id', workspaceId());
+      if (orderColumn) query = query.order(orderColumn, { ascending });
+      const { data, error } = await query.range(from, from + pageSize - 1);
+      if (error) throw error;
+      const page = data || [];
+      rows.push(...page);
+      if (page.length < pageSize) break;
+      from += pageSize;
+      await yieldToMain();
+    }
+    return rows;
+  }
+
+  const _getAllowedTabsAfterSupabaseRepair = getAllowedTabsForCurrentUser;
+  getAllowedTabsForCurrentUser = function() {
+    const tabs = _getAllowedTabsAfterSupabaseRepair();
+    const email = normalizeEmail(qaAuthUser?.email || '');
+    const hasManagedAccessRow = (appData.accessUsers || []).some(row =>
+      normalizeEmail(row.user_email || row.email) === email
+    );
+    if (appData.config.currentUserRole === 'Coach' && !hasManagedAccessRow && !tabs.includes('qa-dashboard')) {
+      return [...tabs, 'qa-dashboard'];
+    }
+    return tabs;
+  };
+
+  const _loadWorkspaceMetadataAfterSupabaseRepair = loadWorkspaceMetadataFromSupabase;
+  loadWorkspaceMetadataFromSupabase = async function(silent = true) {
+    const ok = await _loadWorkspaceMetadataAfterSupabaseRepair(silent);
+    if (ok || !sbClient || !qaAuthUser || qaIsWorkspaceAdmin || appData.config.currentUserRole === 'Admin') {
+      return ok;
+    }
+    try {
+      const { data, error } = await sbClient
+        .from('qa_workspace_state')
+        .select('payload')
+        .eq('workspace_id', workspaceId())
+        .maybeSingle();
+      if (error) throw error;
+      const mergedPayload = mergeRecoveryCollections(appData, coachScopedPayload(data?.payload || {}));
+      appData = normalizeLoadedState({
+        ...appData,
+        ...mergedPayload,
+        rawEvaluations: appData.rawEvaluations || [],
+        ataAudits: appData.ataAudits || []
+      });
+      saveState({ syncMeta: false });
+      return true;
+    } catch (err) {
+      console.warn('Coach metadata fallback load failed:', err);
+      if (!silent) {
+        showToast('Could not load workspace data: ' + (err.message || err), 'error');
+      }
+      return false;
+    }
+  };
+
+  const _startWorkspaceAfterSupabaseRepair = startAuthenticatedWorkspace;
+  startAuthenticatedWorkspace = async function() {
+    await _startWorkspaceAfterSupabaseRepair();
+    if (!sbClient || !qaAuthUser || sbConfig.autoSync) return;
+    try {
+      await resolveSupabaseWorkspaceRole();
+      if (qaIsWorkspaceAdmin) {
+        const loaded = await pullAllDataFromSupabase(true);
+        if (!loaded) throw new Error(sbStatus.error || 'Could not load the shared QA workspace.');
+      } else {
+        const metadataLoaded = await loadWorkspaceMetadataFromSupabase(true);
+        if (!metadataLoaded) throw new Error(sbStatus.error || 'Could not load workspace metadata.');
+        const auditsLoaded = await loadEvaluationsForComplianceFromSupabase();
+        if (!auditsLoaded) throw new Error('Could not load shared QA evaluations.');
+      }
+
+      const planningLoaded = await loadCoachPlanningFromSupabase();
+      if (!planningLoaded) throw new Error(sbStatus.error || 'Could not reload weekly plans.');
+	      await loadTriadScorecardAttributesFromSupabase(true);
+	      await loadTriadScorecardsFromSupabase(true);
+      if (qaIsWorkspaceAdmin) await refreshManagedAccessUsers();
+      if (typeof subscribeCoachPlanningRealtime === 'function') subscribeCoachPlanningRealtime();
+      saveState({ syncMeta: false });
+      if (uiState.activeNav === 'qa-dashboard') renderApp();
+    } catch (err) {
+      console.error('Post-login shared data hydration failed:', err);
+      showToast('Some shared workspace data could not be loaded: ' + (err.message || err), 'error');
+    }
+  };
+
+  loadCoachPlanningFromSupabase = async function() {
+    if (!sbClient || !qaAuthUser) return false;
+    try {
+      const [coachRows, assignmentRows, planRows, dailyRows] = await Promise.all([
+        fetchPagedRows('qa_coach_profiles', 'id', true),
+        fetchPagedRows('qa_coach_agent_assignments', 'id', true),
+        fetchPagedRows('qa_coach_weekly_plans', 'week_start', false),
+        fetchPagedRows('qa_coach_daily_tracker', 'entry_date', false)
+      ]);
+
+      if (!Array.isArray(appData.teamMembers)) appData.teamMembers = [];
+      coachRows.forEach(row => {
+        const coachId = String(row.id || '');
+        if (!coachId) return;
+        let member = appData.teamMembers.find(m => String(m.id) === coachId) ||
+          appData.teamMembers.find(m => normalizeEmail(m.email) === normalizeEmail(row.coach_email));
+        if (!member) {
+          member = {
+            id: coachId,
+            name: row.coach_name || coachId,
+            email: row.coach_email || '',
+            role: 'Coach',
+            focus: 'Team Supervisor',
+            avatarBg: 'bg-indigo-600'
+          };
+          appData.teamMembers.push(member);
+        } else {
+          member.id = coachId;
+          member.name = row.coach_name || member.name || coachId;
+          member.email = row.coach_email || member.email || '';
+          member.role = 'Coach';
+        }
+      });
+
+      const coachName = id =>
+        findCoachDirectoryEntry(id)?.name || String(id || '');
+
+      appData.coachAssignments = assignmentRows.map(row => ({
+        id: String(row.id || ''),
+        coachId: String(row.coach_id || ''),
+        agentId: String(row.agent_id || ''),
+        agentName: String(row.agent_name || '').trim(),
+        supervisorName: String(row.supervisor_name || ''),
+        lob: String(row.lob || ''),
+        channel: String(row.channel || ''),
+        qaOwner: String(row.qa_owner || '')
+      })).filter(row => row.coachId && row.agentName);
+
+      appData.teamWeeklyPlans = planRows.map(row => ({
+        id: String(row.id || ''),
+        coachId: String(row.coach_id || ''),
+        coachName: coachName(row.coach_id),
+        agentName: String(row.agent_name || ''),
+        weekStart: String(row.week_start || ''),
+        weekEnd: String(row.week_end || ''),
+        remotePlanned: Number(row.remote_planned || 0),
+        remoteCompleted: Number(row.remote_completed || 0),
+        sbsPlanned: Number(row.sbs_planned || 0),
+        sbsCompleted: Number(row.sbs_completed || 0),
+        coachingPlanned: Number(row.coaching_planned || 0),
+        coachingCompleted: Number(row.coaching_completed || 0),
+        remoteProgress: Number(row.remote_progress || 0),
+        sbsProgress: Number(row.sbs_progress || 0),
+        coachingProgress: Number(row.coaching_progress || 0),
+        updatedBy: String(row.updated_by || ''),
+        notes: String(row.notes || ''),
+        createdAt: row.created_at || '',
+        updatedAt: row.updated_at || ''
+      }));
+
+      appData.teamDailyTracker = dailyRows.map(row => ({
+        id: String(row.id || ''),
+        coachId: String(row.coach_id || ''),
+        coachName: String(row.coach_name || coachName(row.coach_id)),
+        date: String(row.entry_date || ''),
+        activityType: String(row.activity_type || 'Remote Audit'),
+        plannedCount: Number(row.planned_count || 0),
+        completedCount: Number(row.completed_count || 0),
+        updatedBy: String(row.updated_by || ''),
+        notes: String(row.notes || ''),
+        createdAt: row.created_at || '',
+        updatedAt: row.updated_at || ''
+      }));
+
+      if (typeof ensureCoachProfileAssignments === 'function') ensureCoachProfileAssignments();
+      saveState({ syncMeta: false });
+      sbStatus.error = '';
+      updateSupabaseHeaderIndicator();
+      return true;
+    } catch (err) {
+      sbStatus.error = err?.message || String(err);
+      updateSupabaseHeaderIndicator();
+      console.error('Coach planning hydration failed:', err);
+      return false;
+    }
   };
 })();
 </script>

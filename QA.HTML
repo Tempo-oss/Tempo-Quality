@@ -260,7 +260,9 @@ return isExcludedPerson(e?.agentName) || isExcludedPerson(e?.takerName) ||
   isExcludedPerson(e?.agentEmail) || isCalibrationOrCertificationTicket(e);
 }
 function isExcludedAta(a) {
-return isExcludedPerson(a?.auditorName) || isExcludedPerson(a?.auditedEmployee);
+// ATA audits stay visible in their own tracker even for names excluded from
+// QA dashboard reporting and score calculations.
+return false;
 }
 // =========================================================================
 // EXACT FULL-FIELD AUDIT DEDUPLICATION ENGINE
@@ -1436,6 +1438,7 @@ const { error } = await sbClient
 .from('qa_ata_audits')
 .upsert(slice, { onConflict: 'id' });
 if (error) throw error;
+ataList.slice(i, i + SUPABASE_BATCH_SIZE).forEach((a) => { a.cloudSynced = true; });
 if (onProgress) onProgress(Math.min(total, i + slice.length), total);
 await yieldToMain();
 }
@@ -1448,6 +1451,52 @@ return { ok: false, error: sbStatus.error };
 } finally {
 sbStatus.syncing = false;
 updateSupabaseHeaderIndicator();
+}
+}
+// Cloud is the source of truth, except for local records that never reached it
+// (save failed, offline, table missing at the time). Those are kept and returned
+// as `pending` so the caller can retry the upload instead of silently wiping them.
+// Records that were synced before and are now missing from the cloud were deleted
+// by someone else, so they are dropped.
+function mergeCloudWithPendingLocal(localList, cloudList) {
+const cloud = (cloudList || []).map((r) => { if (r && typeof r === 'object') r.cloudSynced = true; return r; });
+const cloudIds = new Set(cloud.map((r) => String(r?.id)));
+const pending = (localList || []).filter((r) => r && r.id && !cloudIds.has(String(r.id)) && !r.cloudSynced);
+return { merged: [...pending, ...cloud], pending };
+}
+async function loadAtaAuditsFromSupabase(silent = true) {
+if (!sbClient || !qaAuthUser) return false;
+try {
+const ws = sbConfig.workspaceId || 'default';
+const fetchedAta = [];
+let ataFrom = 0;
+while (true) {
+const { data, error } = await sbClient
+.from('qa_ata_audits')
+.select('payload')
+.eq('workspace_id', ws)
+.order('audit_date', { ascending: false })
+.range(ataFrom, ataFrom + SUPABASE_FETCH_PAGE - 1);
+if (error) throw error;
+if (!data || data.length === 0) break;
+for (let i = 0; i < data.length; i++) {
+if (data[i]?.payload) fetchedAta.push(data[i].payload);
+}
+if (data.length < SUPABASE_FETCH_PAGE) break;
+ataFrom += SUPABASE_FETCH_PAGE;
+await yieldToMain();
+}
+const ataCheck = deduplicateAtaAudits(fetchedAta);
+const { merged, pending } = mergeCloudWithPendingLocal(appData.ataAudits, ataCheck.unique);
+appData.ataAudits = deduplicateAtaAudits(merged).unique;
+saveState({ syncMeta: false });
+if (ataCheck.removedIds.length) deleteDuplicateIdsFromSupabase('qa_ata_audits', ataCheck.removedIds);
+if (pending.length && sbConfig.autoSync) await upsertAtaToSupabase(pending);
+return true;
+} catch (err) {
+console.warn('Could not load ATA audits from Supabase:', err);
+if (!silent) showToast('Could not load ATA audits: ' + (err.message || err), 'warning');
+return false;
 }
 }
 async function deleteSupabaseRecord(table, rawId) {
@@ -1494,6 +1543,13 @@ showToast('Error syncing ATA audits: ' + resAta.error, 'error');
 return false;
 }
 }
+if (Array.isArray(appData.handledTickets) && appData.handledTickets.length > 0) {
+const ticketsOk = await upsertHandledTicketsToSupabase(appData.handledTickets, true);
+if (!ticketsOk) {
+showToast('Error syncing handled tickets to Supabase.', 'error');
+return false;
+}
+}
 	if (Array.isArray(appData.kpis) && appData.kpis.some((k) => k.actual !== '' && k.actual !== null && k.actual !== undefined)) {
 	if (onStatus) onStatus('Uploading KPI submissions...');
 	const ok = await upsertKpisToSupabase(appData.kpis, true);
@@ -1513,7 +1569,7 @@ return false;
 	}
 	}
 if (onStatus) onStatus('All local data synced to Supabase!');
-	showToast(`Synced ${appData.rawEvaluations.length.toLocaleString()} evaluations, ${appData.ataAudits.length.toLocaleString()} ATA records, ${(appData.kpis || []).filter(k => k.actual !== '' && k.actual !== null && k.actual !== undefined).length.toLocaleString()} KPI submissions, and ${(appData.triadScorecards || []).length.toLocaleString()} Triad scorecards to Supabase!`);
+	showToast(`Synced ${appData.rawEvaluations.length.toLocaleString()} evaluations, ${appData.ataAudits.length.toLocaleString()} ATA records, ${appData.handledTickets.length.toLocaleString()} handled tickets, ${(appData.kpis || []).filter(k => k.actual !== '' && k.actual !== null && k.actual !== undefined).length.toLocaleString()} KPI submissions, and ${(appData.triadScorecards || []).length.toLocaleString()} Triad scorecards to Supabase!`);
 return true;
 }
 // Paginated Pull from Supabase (Fetches all 10,000+ rows across 1,000-row PostgREST pages)
@@ -1580,14 +1636,17 @@ const evCheck = deduplicateEvaluations(fetchedEvals);
 const ataCheck = deduplicateAtaAudits(fetchedAta);
 const cloudPayload = stateRow?.payload || {};
 const recoveryMergedPayload = mergeRecoveryCollections(appData, cloudPayload);
+const ataMerge = mergeCloudWithPendingLocal(appData.ataAudits, ataCheck.unique);
 const merged = normalizeLoadedState({
 ...recoveryMergedPayload,
 rawEvaluations: evCheck.unique.length ? evCheck.unique : (appData.rawEvaluations || []),
-ataAudits: ataCheck.unique.length ? ataCheck.unique : (appData.ataAudits || [])
+ataAudits: ataMerge.merged
 });
+if (ataMerge.pending.length && sbConfig.autoSync) upsertAtaToSupabase(ataMerge.pending);
 const localHadProfiles = (appData.agentProfiles || []).length > 0 || (appData.coachAssignments || []).length > 0;
 const cloudProfileCount = Array.isArray(cloudPayload.agentProfiles) ? cloudPayload.agentProfiles.length : 0;
 appData = merged;
+	await loadHandledTicketsFromSupabase(true);
 	await loadKpiSubmissionsFromSupabase(true);
 	await loadTriadScorecardAttributesFromSupabase(true);
 	await loadTriadScorecardsFromSupabase(true);
@@ -5102,7 +5161,7 @@ const res = calculateAtaAlignment(n, t);
 const el = document.getElementById('ata-align-preview');
 if (el) el.textContent = `Auto Alignment: ${res.label}`;
 }
-function handleAtaSubmit(e) {
+async function handleAtaSubmit(e) {
 e.preventDefault();
 const url = document.getElementById('ata-url').value.trim();
 const auditedCoach = document.getElementById('ata-emp').value.trim();
@@ -5134,14 +5193,22 @@ if (appData.ataAudits.some((existing) => getAtaFingerprint(existing) === fp)) {
 return showToast('Duplicate ATA audit skipped — an identical record already exists!', 'warning');
 }
 rec.id = `ata-fp-${hashFingerprint(fp)}`;
-if (!isExcludedAta(rec)) {
 appData.ataAudits.unshift(rec);
-if (sbClient && sbConfig.autoSync) upsertAtaToSupabase([rec]);
-}
 uiState.ataShowForm = false;
+uiState.ataPage = 1;
+setTabFilter('ata','errorFilter','All');
+setTabFilter('ata','roleFilter','All');
+setTabFilter('ata','search','');
+setTabFilter('ata','dateStart','');
+setTabFilter('ata','dateEnd','');
 saveState();
+let synced = true;
+if (sbClient && sbConfig.autoSync) {
+  const result = await upsertAtaToSupabase([rec]);
+  synced = !!result?.ok;
+}
 renderAtaTracker();
-showToast(`ATA Audit saved (${calc.label}).`);
+showToast(synced ? `ATA Audit saved (${calc.label}) and moved to the latest list.` : `ATA Audit saved locally (${calc.label}). Cloud sync needs attention.`, synced ? 'success' : 'warning');
 const submittingCoach = resolveSubmittingCoach(rec.auditorName);
 if (submittingCoach) sendCoachEventNotification(submittingCoach, 'ATA submission', {
   subject: `Tempo QA – ATA submitted for ${rec.auditedEmployee}`,
@@ -5398,24 +5465,114 @@ return `<tr class="hover:bg-slate-50">
 </table>
 </div>`;
 }
-function addHandledTicket(e) {
+async function upsertHandledTicketsToSupabase(ticketList, silent = false) {
+if (!sbClient || !qaAuthUser) return false;
+const rows = (Array.isArray(ticketList) ? ticketList : []).filter((ticket) => ticket && ticket.id && ticket.ticketId);
+if (!rows.length) return true;
+try {
+const ws = sbConfig.workspaceId || 'default';
+const payload = rows.map((ticket) => {
+const member = (appData.teamMembers || []).find((m) => String(m.id) === String(ticket.memberId));
+return {
+  id: String(ticket.id),
+  workspace_id: ws,
+  ticket_id: String(ticket.ticketId || ''),
+  member_id: String(ticket.memberId || ''),
+  member_name: String(member?.name || ticket.memberName || ''),
+  ticket_date: String(ticket.date || ''),
+  ticket_week: String(ticket.week || getIsoWeek(ticket.date || '')),
+  category: String(ticket.category || ''),
+  notes: String(ticket.notes || ''),
+  payload: ticket,
+  created_at: ticket.createdAt || new Date().toISOString(),
+  updated_at: new Date().toISOString()
+};
+});
+const { error } = await sbClient
+  .from('qa_handled_tickets')
+  .upsert(payload, { onConflict: 'workspace_id,id' });
+if (error) throw error;
+rows.forEach((ticket) => { ticket.cloudSynced = true; });
+if (!silent) showToast('Handled tickets saved to Supabase.');
+return true;
+} catch (err) {
+console.warn('Could not sync handled tickets to Supabase:', err);
+if (!silent) showToast('Could not sync handled tickets: ' + (err.message || err), 'warning');
+return false;
+}
+}
+async function loadHandledTicketsFromSupabase(silent = true) {
+if (!sbClient || !qaAuthUser) return false;
+try {
+const ws = sbConfig.workspaceId || 'default';
+const { data, error } = await sbClient
+  .from('qa_handled_tickets')
+  .select('id,payload,ticket_id,member_id,member_name,ticket_date,ticket_week,category,notes,created_at,updated_at')
+  .eq('workspace_id', ws)
+  .order('ticket_date', { ascending: false });
+if (error) throw error;
+const fetched = (data || []).map((row) => ({
+  ...(row.payload || {}),
+  id: String(row.id || row.payload?.id || ''),
+  ticketId: String(row.ticket_id || row.payload?.ticketId || ''),
+  memberId: String(row.member_id || row.payload?.memberId || ''),
+  memberName: String(row.member_name || row.payload?.memberName || ''),
+  date: String(row.ticket_date || row.payload?.date || ''),
+  week: String(row.ticket_week || row.payload?.week || ''),
+  category: String(row.category || row.payload?.category || ''),
+  notes: String(row.notes || row.payload?.notes || ''),
+  createdAt: row.created_at || row.payload?.createdAt || '',
+  updatedAt: row.updated_at || row.payload?.updatedAt || ''
+})).filter((row) => row.id);
+const { merged, pending } = mergeCloudWithPendingLocal(appData.handledTickets, fetched);
+appData.handledTickets = merged
+  .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+saveState({ syncMeta: false });
+if (pending.length && sbConfig.autoSync) await upsertHandledTicketsToSupabase(pending, true);
+return true;
+} catch (err) {
+console.warn('Could not load handled tickets from Supabase:', err);
+if (!silent) showToast('Could not load handled tickets: ' + (err.message || err), 'warning');
+return false;
+}
+}
+async function deleteHandledTicketFromSupabase(recordId) {
+if (!sbClient || !recordId) return false;
+try {
+const { error } = await sbClient
+  .from('qa_handled_tickets')
+  .delete()
+  .eq('workspace_id', sbConfig.workspaceId || 'default')
+  .eq('id', String(recordId));
+if (error) throw error;
+return true;
+} catch (err) {
+console.warn('Could not delete handled ticket from Supabase:', err);
+return false;
+}
+}
+async function addHandledTicket(e) {
 e.preventDefault();
 const d = document.getElementById('ht-date').value;
-appData.handledTickets.unshift({
+const record = {
 id: 'ht-' + (window.crypto?.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2,9)}`),
 ticketId: document.getElementById('ht-id').value.trim().toUpperCase(),
 memberId: document.getElementById('ht-mem').value,
 date: d,
 week: getIsoWeek(d),
 category: document.getElementById('ht-cat').value.trim(),
-notes: document.getElementById('ht-notes').value.trim()
-});
+notes: document.getElementById('ht-notes').value.trim(),
+createdAt: new Date().toISOString(),
+updatedAt: new Date().toISOString()
+};
+appData.handledTickets.unshift(record);
 saveState();
 renderHandledTickets();
-showToast('Handled ticket logged and saved.');
+const synced = await upsertHandledTicketsToSupabase([record], true);
+showToast(synced ? 'Handled ticket logged and synced.' : 'Handled ticket saved locally. Cloud sync needs attention.', synced ? 'success' : 'warning');
 }
 
-function editHandledTicket(recordId) {
+async function editHandledTicket(recordId) {
 const record = (appData.handledTickets || []).find(t => String(t.id) === String(recordId));
 if (!record) return showToast('Ticket record was not found.', 'error');
 const ticketId = prompt('Ticket ID:', record.ticketId || '');
@@ -5439,10 +5596,11 @@ category: category.trim(), notes: notes.trim(), updatedAt: new Date().toISOStrin
 });
 saveState();
 renderHandledTickets();
-showToast('Ticket updated and saved.');
+const synced = await upsertHandledTicketsToSupabase([record], true);
+showToast(synced ? 'Ticket updated and synced.' : 'Ticket updated locally. Cloud sync needs attention.', synced ? 'success' : 'warning');
 }
 
-function deleteHandledTicket(recordId) {
+async function deleteHandledTicket(recordId) {
 const record = (appData.handledTickets || []).find(t => String(t.id) === String(recordId));
 if (!record) return showToast('Ticket record was not found.', 'error');
 if (!confirm(`Delete ticket ${record.ticketId || ''}? This removes only the selected ticket.`)) return;
@@ -5451,7 +5609,8 @@ appData.handledTickets = appData.handledTickets.filter(t => String(t.id) !== Str
 if (appData.handledTickets.length === before) return showToast('Ticket was not deleted.', 'warning');
 saveState();
 renderHandledTickets();
-showToast('Ticket deleted.');
+const deletedCloud = await deleteHandledTicketFromSupabase(recordId);
+showToast(deletedCloud ? 'Ticket deleted locally and from Supabase.' : 'Ticket deleted locally. Cloud delete needs attention.', deletedCloud ? 'success' : 'warning');
 }
 // =========================================================================
 // 8. INDIVIDUAL KPIS & TRIADS (12-KPI Weighted Scorecard + Submission Months)
@@ -5502,6 +5661,7 @@ const yr = f.year === 'All' ? appData.config.activeYear : Number(f.year);
 const subMonths = appData.config.kpiSubmissionMonths || ['11'];
 if (!subMonths.includes(f.selectedMonth)) f.selectedMonth = subMonths[subMonths.length - 1] || '11';
 const monthKey = `${yr}-${f.selectedMonth}`;
+const showAdminKpiSave = appData.config.currentUserRole === 'Admin';
 let mKpis = appData.kpis.filter((k) => k.memberId === m.id && k.month === monthKey);
 if (mKpis.length === 0) {
 const created = buildDefaultKpisForMember(m.id, yr, f.selectedMonth);
@@ -5529,6 +5689,7 @@ mc.innerHTML = `
 <div class="flex flex-wrap items-center gap-2">
 ${tabYearSelectHtml(tabKey, `renderIndividualKpis('${m.id}')`, false)}
 <button onclick="setTabFilter('${tabKey}','editingMonths',!getTabFilter('${tabKey}').editingMonths); renderIndividualKpis('${m.id}')" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">Choose Submission Months</button>
+${showAdminKpiSave ? `<button onclick="saveMemberKpis('${m.id}','${monthKey}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Save This Month</button>` : ''}
 <button onclick="syncLiveMemberKpis('${m.id}','${monthKey}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold">Sync Live ATA/Cal/Tickets/SBS</button>
 <button onclick="exportMemberKpis('${m.id}','${monthKey}')" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700">Export CSV</button>
 </div>
@@ -5546,6 +5707,9 @@ ${ALL_MONTHS_META.filter((mo) => subMonths.includes(mo.code)).map((mo) => `
 <button onclick="setTabFilter('${tabKey}','selectedMonth','${mo.code}'); renderIndividualKpis('${m.id}')" class="px-3 py-1 rounded-lg text-xs font-bold border ${f.selectedMonth===mo.code ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">${mo.name} ${yr}</button>
 `).join('')}
 </div>
+${showAdminKpiSave ? `<div class="flex justify-end pt-2">
+<button onclick="saveMemberKpis('${m.id}','${monthKey}')" class="rounded-lg bg-emerald-600 text-white text-xs font-semibold px-4 py-2">Save KPI Submission</button>
+</div>` : ''}
 </div>
 ${cats.map((cat) => `
 <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -5738,12 +5902,20 @@ function renderTriadScorecardAuditForm({
   submitHandler = '',
   allowCoachSelection = false,
   showHelper = true,
-  coachSelectOnChange = ''
+  coachSelectOnChange = '',
+  initialScorecard = null,
+  submitLabel = 'Save Triad Scorecard'
 } = {}) {
 const attributes = getTriadScorecardAttributes();
 const coaches = getCoachDirectory();
 const selectedCoach = coaches.find((item) => String(item.id) === String(coachId)) || coaches[0] || null;
 const totalPossibleScore = attributes.reduce((sum, item) => sum + Number(item.weight || 0), 0);
+const initialResponses = Array.isArray(initialScorecard?.criteria)
+  ? initialScorecard.criteria.reduce((acc, item) => {
+      acc[String(item.id || '')] = String(item.response || '');
+      return acc;
+    }, {})
+  : {};
 const coachField = allowCoachSelection
   ? `<select id="${fieldPrefix}-coach" required ${coachSelectOnChange ? `onchange="${coachSelectOnChange}"` : ''} class="rounded-lg border border-slate-300 px-3 py-2 text-xs">
       <option value="">Select coach</option>
@@ -5758,15 +5930,15 @@ ${showHelper ? `<p class="text-xs text-slate-500 mt-1">Criteria are loaded from 
 <form onsubmit="${submitHandler}" class="space-y-4">
 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
 ${coachField}
-<input id="${fieldPrefix}-date" type="date" required value="${new Date().toISOString().slice(0,10)}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-<input id="${fieldPrefix}-coachee" type="text" required placeholder="Coachee / Agent Name" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-<input id="${fieldPrefix}-auditor" type="text" required value="${esc(qaAuthUser?.email || '')}" placeholder="Audited By" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+<input id="${fieldPrefix}-date" type="date" required value="${esc(initialScorecard?.auditDate || new Date().toISOString().slice(0,10))}" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+<input id="${fieldPrefix}-coachee" type="text" required value="${esc(initialScorecard?.coacheeName || '')}" placeholder="Coachee / Agent Name" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+<input id="${fieldPrefix}-auditor" type="text" required value="${esc(initialScorecard?.auditedBy || qaAuthUser?.email || '')}" placeholder="Audited By" class="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
 </div>
-<textarea id="${fieldPrefix}-notes" rows="2" placeholder="Session summary / audit notes" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"></textarea>
+<textarea id="${fieldPrefix}-notes" rows="2" placeholder="Session summary / audit notes" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">${esc(initialScorecard?.notes || '')}</textarea>
 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
 <div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Loaded Attributes</p><p class="mt-1 text-2xl font-bold text-slate-900">${attributes.length}</p></div>
-<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Current Score</p><p id="${fieldPrefix}-score-total" class="mt-1 text-2xl font-bold text-indigo-700">0/${totalPossibleScore}</p></div>
-<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Score %</p><p id="${fieldPrefix}-score-pct" class="mt-1 text-2xl font-bold text-emerald-700">0%</p></div>
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Current Score</p><p id="${fieldPrefix}-score-total" class="mt-1 text-2xl font-bold text-indigo-700">${initialScorecard ? `${Number(initialScorecard.totalScore || 0)}/${totalPossibleScore}` : `0/${totalPossibleScore}`}</p></div>
+<div class="rounded-xl border border-slate-200 bg-slate-50 p-3"><p class="text-[11px] font-semibold text-slate-500 uppercase">Score %</p><p id="${fieldPrefix}-score-pct" class="mt-1 text-2xl font-bold text-emerald-700">${initialScorecard ? `${Number(initialScorecard.scorePct || 0)}%` : '0%'}</p></div>
 </div>
 <div class="overflow-x-auto rounded-xl border border-slate-200">
 <table class="min-w-full text-left text-xs">
@@ -5779,18 +5951,18 @@ ${attributes.map((item) => `
 <td class="px-3 py-3 align-top">
 <select id="${fieldPrefix}-response-${item.id}" onchange="updateTriadScorecardPreview('${fieldPrefix}')" required class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs min-w-[110px]">
 <option value="">Select</option>
-<option value="Yes">Yes</option>
-<option value="No">No</option>
+<option value="Yes" ${initialResponses[item.id] === 'Yes' ? 'selected' : ''}>Yes</option>
+<option value="No" ${initialResponses[item.id] === 'No' ? 'selected' : ''}>No</option>
 </select>
 </td>
 <td class="px-3 py-3 align-top text-right font-bold text-indigo-700">${item.weight}%</td>
-<td id="${fieldPrefix}-earned-${item.id}" class="px-3 py-3 align-top text-right font-bold text-slate-700">0</td>
+<td id="${fieldPrefix}-earned-${item.id}" class="px-3 py-3 align-top text-right font-bold text-slate-700">${initialResponses[item.id] === 'Yes' ? Number(item.weight || 0) : 0}</td>
 </tr>`).join('')}
 </tbody>
 </table>
 </div>
 <div class="flex justify-end">
-<button type="submit" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-4 py-2">Save Triad Scorecard</button>
+<button type="submit" class="rounded-lg bg-indigo-600 text-white text-xs font-semibold px-4 py-2">${esc(submitLabel)}</button>
 </div>
 </form>`;
 }
@@ -5811,7 +5983,7 @@ if (totalNode) totalNode.textContent = `${totalEarned}/${totalPossible}`;
 const pctNode = document.getElementById(`${fieldPrefix}-score-pct`);
 if (pctNode) pctNode.textContent = `${totalPossible ? Math.round((totalEarned / totalPossible) * 1000) / 10 : 0}%`;
 }
-function buildTriadScorecardFromForm(coachId, fieldPrefix = 'triad-score') {
+function buildTriadScorecardFromForm(coachId, fieldPrefix = 'triad-score', existingScorecard = null) {
 let m = appData.teamMembers.find((x) => String(x.id) === String(coachId));
 const coachRecord = getCoachDirectory().find((x) => String(x.id) === String(coachId));
 if (!m && coachRecord) {
@@ -5843,7 +6015,7 @@ for (const item of attributes) {
 const evaluation = evaluateTriadScorecardResponses(responses);
 const now = new Date().toISOString();
 const scorecard = {
-  id: 'triad-score-' + Date.now(),
+  id: String(existingScorecard?.id || ('triad-score-' + Date.now())),
   coachId: m.id,
   coachName: m.name,
   memberId: m.id,
@@ -5851,7 +6023,7 @@ const scorecard = {
   coacheeName: String(document.getElementById(`${fieldPrefix}-coachee`)?.value || '').trim(),
   auditedBy: String(document.getElementById(`${fieldPrefix}-auditor`)?.value || qaAuthUser?.email || '').trim(),
   notes: String(document.getElementById(`${fieldPrefix}-notes`)?.value || '').trim(),
-  createdAt: now,
+  createdAt: existingScorecard?.createdAt || now,
   updatedAt: now,
   ...evaluation
 };
@@ -5879,11 +6051,57 @@ return synced;
 async function submitAdminTriadScorecard(e) {
 e.preventDefault();
 const coachId = String(document.getElementById('admin-triad-coach')?.value || '').trim();
-const scorecard = buildTriadScorecardFromForm(coachId, 'admin-triad');
+const existingScorecard = (appData.triadScorecards || []).find((item) => String(item.id) === String(uiState.adminTriadEditingScorecardId || '')) || null;
+const scorecard = buildTriadScorecardFromForm(coachId, 'admin-triad', existingScorecard);
 if (!scorecard) return;
 await persistTriadScorecard(scorecard);
+uiState.adminTriadEditingScorecardId = '';
 uiState.adminTriadAuditCoachId = coachId;
 renderAdminTriadAuditView();
+}
+function startAdminTriadEdit(scorecardId) {
+const scorecard = (appData.triadScorecards || []).find((item) => String(item.id) === String(scorecardId));
+if (!scorecard) return showToast('Triad scorecard was not found.', 'warning');
+uiState.adminTriadEditingScorecardId = String(scorecard.id);
+uiState.adminTriadAuditCoachId = String(scorecard.coachId || scorecard.memberId || '');
+renderAdminTriadAuditView();
+}
+function cancelAdminTriadEdit() {
+uiState.adminTriadEditingScorecardId = '';
+renderAdminTriadAuditView();
+}
+async function deleteTriadScorecardFromSupabase(scorecardId) {
+if (!sbClient || !qaAuthUser || !scorecardId) return false;
+try {
+  const ws = sbConfig.workspaceId || 'default';
+  const { error: itemError } = await sbClient
+    .from('qa_triad_scorecard_submission_items')
+    .delete()
+    .eq('workspace_id', ws)
+    .eq('submission_id', String(scorecardId));
+  if (itemError) throw itemError;
+  const { error } = await sbClient
+    .from('qa_triad_scorecards')
+    .delete()
+    .eq('workspace_id', ws)
+    .eq('id', String(scorecardId));
+  if (error) throw error;
+  return true;
+} catch (err) {
+  console.warn('Could not delete triad scorecard from Supabase:', err);
+  return false;
+}
+}
+async function deleteAdminTriadScorecard(scorecardId) {
+if (!confirm('Delete this triad audit?')) return;
+const before = (appData.triadScorecards || []).length;
+appData.triadScorecards = (appData.triadScorecards || []).filter((item) => String(item.id) !== String(scorecardId));
+if (before === appData.triadScorecards.length) return showToast('Triad audit was not deleted.', 'warning');
+if (String(uiState.adminTriadEditingScorecardId || '') === String(scorecardId)) uiState.adminTriadEditingScorecardId = '';
+saveState();
+const deletedCloud = await deleteTriadScorecardFromSupabase(scorecardId);
+renderAdminTriadAuditView();
+showToast(deletedCloud ? 'Triad audit deleted locally and from Supabase.' : 'Triad audit deleted locally. Cloud delete needs attention.', deletedCloud ? 'success' : 'warning');
 }
 function renderIndividualTriads(memberId) {
 ensureTriadScorecardsLoaded();
@@ -5897,6 +6115,7 @@ const scorecards = (appData.triadScorecards || [])
   .filter((t) => String(t.coachId || t.memberId || '') === String(m.id) && matchesDateRange(t.auditDate, f.dateStart, f.dateEnd))
   .sort((a, b) => String(b.auditDate || '').localeCompare(String(a.auditDate || '')));
 const avgScore = scorecards.length ? Math.round((scorecards.reduce((sum, item) => sum + Number(item.scorePct || 0), 0) / scorecards.length) * 10) / 10 : null;
+const canManageScorecards = appData.config.currentUserRole === 'Admin';
 mc.innerHTML = `
 <div class="space-y-4">
 <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
@@ -5943,7 +6162,10 @@ ${scorecards.map((item) => `
 <strong class="text-sm text-slate-900">${esc(item.coacheeName || 'Unnamed coachee')}</strong>
 <p class="text-[11px] text-slate-500">${esc(item.auditDate || '')} • Audited by ${esc(item.auditedBy || 'Unknown')}</p>
 </div>
+<div class="flex items-center gap-2">
 <span class="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">${Number(item.scorePct || 0)}% (${Number(item.totalScore || 0)}/${Number(item.maxScore || 100)})</span>
+${canManageScorecards ? `<button type="button" onclick="startAdminTriadEdit('${String(item.id).replace(/'/g, "\\'")}'); navigateTo('triad-audit-admin')" class="rounded-md border border-indigo-200 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button><button type="button" onclick="deleteAdminTriadScorecard('${String(item.id).replace(/'/g, "\\'")}')" class="rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Delete</button>` : ''}
+</div>
 </summary>
 <div class="mt-3 space-y-2">
 ${item.notes ? `<p class="text-xs text-slate-600"><strong>Notes:</strong> ${esc(item.notes)}</p>` : ''}
@@ -5995,6 +6217,7 @@ const selectedCoachId = uiState.adminTriadAuditCoachId && coaches.some((coach) =
   : (coaches[0]?.id || '');
 uiState.adminTriadAuditCoachId = selectedCoachId;
 const selectedCoach = coaches.find((coach) => String(coach.id) === String(selectedCoachId)) || null;
+const editingScorecard = (appData.triadScorecards || []).find((item) => String(item.id) === String(uiState.adminTriadEditingScorecardId || '')) || null;
 const recentScorecards = (appData.triadScorecards || [])
   .filter((item) => !selectedCoachId || String(item.coachId || item.memberId || '') === String(selectedCoachId))
   .sort((a, b) => String(b.auditDate || '').localeCompare(String(a.auditDate || '')))
@@ -6012,8 +6235,11 @@ ${renderTriadScorecardAuditForm({
   submitHandler: 'submitAdminTriadScorecard(event)',
   allowCoachSelection: true,
   showHelper: true,
-  coachSelectOnChange: "uiState.adminTriadAuditCoachId=this.value; renderAdminTriadAuditView()"
+  coachSelectOnChange: "uiState.adminTriadAuditCoachId=this.value; renderAdminTriadAuditView()",
+  initialScorecard: editingScorecard,
+  submitLabel: editingScorecard ? 'Update Triad Scorecard' : 'Save Triad Scorecard'
 })}
+${editingScorecard ? `<div class="flex justify-end"><button type="button" onclick="cancelAdminTriadEdit()" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Cancel Edit</button></div>` : ''}
 </div>
 <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -6029,7 +6255,11 @@ ${recentScorecards.map((item) => `
 <strong class="text-slate-900">${esc(item.coacheeName || 'Unnamed coachee')}</strong>
 <p class="text-[11px] text-slate-500">${esc(item.auditDate || '')} • Audited by ${esc(item.auditedBy || 'Unknown')}</p>
 </div>
+<div class="flex items-center gap-2">
 <span class="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">${Number(item.scorePct || 0)}%</span>
+<button type="button" onclick="startAdminTriadEdit('${String(item.id).replace(/'/g, "\\'")}')" class="rounded-md border border-indigo-200 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50">Edit</button>
+<button type="button" onclick="deleteAdminTriadScorecard('${String(item.id).replace(/'/g, "\\'")}')" class="rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Delete</button>
+</div>
 </div>
 </div>`).join('')}
 </div>`}
@@ -6190,6 +6420,21 @@ if (sbClient && qaAuthUser) {
 }
 renderIndividualKpis(memberId);
 showToast(`Synced live ATA, Calibration & Tickets data for ${m.name} (${monthKey}).`);
+}
+async function saveMemberKpis(memberId, monthKey) {
+const rows = (appData.kpis || []).filter((k) => String(k.memberId) === String(memberId) && String(k.month) === String(monthKey));
+if (!rows.length) return showToast('No KPI rows found for this month.', 'warning');
+const filled = rows.filter((k) => k.actual !== '' && k.actual !== null && k.actual !== undefined && !Number.isNaN(Number(k.actual)));
+const empty = rows.filter((k) => k.actual === '' || k.actual === null || k.actual === undefined || Number.isNaN(Number(k.actual)));
+let ok = true;
+if (filled.length) ok = await upsertKpisToSupabase(filled, true);
+for (const row of empty) {
+  const deleted = await deleteKpiSubmissionFromSupabase(row.id);
+  ok = ok && deleted;
+}
+showToast(ok ? `Saved ${filled.length} KPI submission(s) for ${monthKey}.` : `Saved KPI changes locally for ${monthKey}, but cloud sync needs attention.`, ok ? 'success' : 'warning');
+renderIndividualKpis(memberId);
+return ok;
 }
 function addTriad(e, memberId) {
 e.preventDefault();
@@ -8437,6 +8682,9 @@ async function startAuthenticatedWorkspace(){
         await loadWorkspaceMetadataFromSupabase(true);
         await loadEvaluationsForComplianceFromSupabase();
       }
+      await loadAtaAuditsFromSupabase(true);
+      await loadCalibrationsFromSupabase(true);
+      await loadHandledTicketsFromSupabase(true);
       await loadCoachPlanningFromSupabase();
       subscribeCoachPlanningRealtime();
     }
@@ -8739,6 +8987,9 @@ async function refreshExistingSupabaseData() {
     else {
       ok = await loadWorkspaceMetadataFromSupabase(false);
       await loadEvaluationsForComplianceFromSupabase();
+      await loadAtaAuditsFromSupabase(true);
+      await loadCalibrationsFromSupabase(true);
+      await loadHandledTicketsFromSupabase(true);
     }
     const planningOk = await loadCoachPlanningFromSupabase();
     if (!ok || !planningOk) throw new Error(sbStatus.error || 'One or more existing Supabase tables could not be read. Check table permissions (RLS).');
@@ -9540,6 +9791,14 @@ loadWorkspaceMetadataFromSupabase = async function(silent=true) {
     if(ok) await loadAgentProfilesFromSupabase(silent);
     return ok;
   }
+  if(appData.config.currentUserRole !== 'Coach') {
+    const ok = await _qaLoadWorkspaceMetadataLegacy(silent);
+    if (ok) {
+      await loadAgentProfilesFromSupabase(silent);
+      await qaLoadAssociates(silent);
+    }
+    return ok;
+  }
   try {
     const ws=sbConfig.workspaceId || 'default';
     const signedInRole=appData.config.currentUserRole;
@@ -9802,7 +10061,6 @@ function deleteTeamDistributionRecord(id) {
   appData.teamDistribution=(appData.teamDistribution||[]).filter(r=>String(r.id)!==String(id));
   saveState(); renderTeamDistribution(); showToast('Team distribution assignment deleted.');
 }
-
 
 
 /* ===== Final coach Team Distribution parity + explicit cloud-save diagnostics =====
@@ -10069,6 +10327,35 @@ create policy "Authenticated users read calibrations"
 drop policy if exists "Authenticated users manage calibrations" on public.qa_calibrations;
 create policy "Authenticated users manage calibrations"
   on public.qa_calibrations for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+
+-- Dedicated handled tickets log shared across the workspace.
+create table if not exists public.qa_handled_tickets (
+  id text not null,
+  workspace_id text not null default 'default',
+  ticket_id text not null default '',
+  member_id text not null default '',
+  member_name text not null default '',
+  ticket_date date,
+  ticket_week text not null default '',
+  category text not null default '',
+  notes text not null default '',
+  payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (workspace_id, id)
+);
+create index if not exists idx_qa_handled_tickets_ws_member_date
+  on public.qa_handled_tickets (workspace_id, member_id, ticket_date desc);
+alter table public.qa_handled_tickets enable row level security;
+drop policy if exists "Authenticated users read handled tickets" on public.qa_handled_tickets;
+create policy "Authenticated users read handled tickets"
+  on public.qa_handled_tickets for select to authenticated
+  using (auth.uid() is not null);
+drop policy if exists "Authenticated users manage handled tickets" on public.qa_handled_tickets;
+create policy "Authenticated users manage handled tickets"
+  on public.qa_handled_tickets for all to authenticated
   using (auth.uid() is not null)
   with check (auth.uid() is not null);
 
@@ -10400,6 +10687,9 @@ do $$ begin
   alter publication supabase_realtime add table public.qa_calibrations;
 exception when duplicate_object then null; when undefined_object then null; end $$;
 do $$ begin
+  alter publication supabase_realtime add table public.qa_handled_tickets;
+exception when duplicate_object then null; when undefined_object then null; end $$;
+do $$ begin
   alter publication supabase_realtime add table public.qa_agent_performance_profiles;
 exception when duplicate_object then null; when undefined_object then null; end $$;
 do $$ begin
@@ -10415,23 +10705,47 @@ exception when duplicate_object then null; when undefined_object then null; end 
     try {
       const ws = String(sbConfig.workspaceId || 'default');
       const now = new Date().toISOString();
-      const plans = (appData.teamWeeklyPlans || []).map(p => ({
-        id: String(p.id), workspace_id: ws, coach_id: String(p.coachId),
-        agent_name: String(p.agentName || ''),
-        week_start: String(p.weekStart || ''), week_end: String(p.weekEnd || ''),
-        remote_planned: Number(p.remotePlanned || 0),
-        remote_completed: Number(p.remoteCompleted || 0),
-        sbs_planned: Number(p.sbsPlanned || 0),
-        sbs_completed: Number(p.sbsCompleted || 0),
-        coaching_planned: Number(p.coachingPlanned || 0),
-        coaching_completed: Number(p.coachingCompleted || 0),
-        remote_progress: Number(p.remoteProgress || 0),
-        sbs_progress: Number(p.sbsProgress || 0),
-        coaching_progress: Number(p.coachingProgress || 0),
-        updated_by: String(p.updatedBy || qaAuthUser.email || ''),
-        notes: String(p.notes || ''),
-        created_at: p.createdAt || now, updated_at: now
-      }));
+      const plans = (appData.teamWeeklyPlans || []).map(p => {
+        const weekStart = getMondayDateString(String(p.weekStart || new Date().toISOString().slice(0, 10)));
+        const normalizePair = (plannedValue, completedValue) => {
+          const completed = Math.max(0, Number(completedValue || 0));
+          const planned = Math.max(completed, Number(plannedValue || 0));
+          return { planned, completed, progress: planned > 0 ? Math.round((completed / planned) * 100) : 0 };
+        };
+        const remote = normalizePair(p.remotePlanned, p.remoteCompleted);
+        const sbs = normalizePair(p.sbsPlanned, p.sbsCompleted);
+        const coaching = normalizePair(p.coachingPlanned, p.coachingCompleted);
+        Object.assign(p, {
+          weekStart,
+          weekEnd: getWeekEndDate(weekStart),
+          remotePlanned: remote.planned,
+          remoteCompleted: remote.completed,
+          sbsPlanned: sbs.planned,
+          sbsCompleted: sbs.completed,
+          coachingPlanned: coaching.planned,
+          coachingCompleted: coaching.completed,
+          remoteProgress: remote.progress,
+          sbsProgress: sbs.progress,
+          coachingProgress: coaching.progress
+        });
+        return {
+          id: String(p.id), workspace_id: ws, coach_id: String(p.coachId),
+          agent_name: String(p.agentName || ''),
+          week_start: String(p.weekStart || ''), week_end: String(p.weekEnd || ''),
+          remote_planned: Number(p.remotePlanned || 0),
+          remote_completed: Number(p.remoteCompleted || 0),
+          sbs_planned: Number(p.sbsPlanned || 0),
+          sbs_completed: Number(p.sbsCompleted || 0),
+          coaching_planned: Number(p.coachingPlanned || 0),
+          coaching_completed: Number(p.coachingCompleted || 0),
+          remote_progress: Number(p.remoteProgress || 0),
+          sbs_progress: Number(p.sbsProgress || 0),
+          coaching_progress: Number(p.coachingProgress || 0),
+          updated_by: String(p.updatedBy || qaAuthUser.email || ''),
+          notes: String(p.notes || ''),
+          created_at: p.createdAt || now, updated_at: now
+        };
+      });
       if (plans.length) {
         const { error } = await sbClient.from('qa_coach_weekly_plans')
           .upsert(plans, { onConflict: 'workspace_id,id' });
@@ -10558,6 +10872,9 @@ exception when duplicate_object then null; when undefined_object then null; end 
           await Promise.all([
             loadWorkspaceMetadataFromSupabase(true),
             loadEvaluationsForComplianceFromSupabase(),
+            loadAtaAuditsFromSupabase(true),
+            loadCalibrationsFromSupabase(true),
+            loadHandledTicketsFromSupabase(true),
             loadCoachPlanningFromSupabase()
           ]);
           if (document.getElementById('main-content')) renderApp();
@@ -10568,6 +10885,8 @@ exception when duplicate_object then null; when undefined_object then null; end 
       .on('postgres_changes', {event:'*',schema:'public',table:'qa_workspace_state',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
       .on('postgres_changes', {event:'*',schema:'public',table:'qa_evaluations',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
       .on('postgres_changes', {event:'*',schema:'public',table:'qa_ata_audits',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_calibrations',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
+      .on('postgres_changes', {event:'*',schema:'public',table:'qa_handled_tickets',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
       .on('postgres_changes', {event:'*',schema:'public',table:'qa_coach_agent_assignments',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
       .on('postgres_changes', {event:'*',schema:'public',table:'qa_coach_weekly_plans',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
       .on('postgres_changes', {event:'*',schema:'public',table:'qa_coach_daily_tracker',filter:`workspace_id=eq.${sbConfig.workspaceId}`}, refresh)
@@ -10720,6 +11039,9 @@ exception when duplicate_object then null; when undefined_object then null; end 
         if (!auditsLoaded) throw new Error('Could not load shared QA evaluations.');
       }
 
+      await loadAtaAuditsFromSupabase(true);
+      await loadCalibrationsFromSupabase(true);
+      await loadHandledTicketsFromSupabase(true);
       const planningLoaded = await loadCoachPlanningFromSupabase();
       if (!planningLoaded) throw new Error(sbStatus.error || 'Could not reload weekly plans.');
 	      await loadTriadScorecardAttributesFromSupabase(true);

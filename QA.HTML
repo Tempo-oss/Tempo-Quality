@@ -10746,13 +10746,22 @@ exception when duplicate_object then null; when undefined_object then null; end 
           created_at: p.createdAt || now, updated_at: now
         };
       });
-      if (plans.length) {
+      // Row-level security: only Admins may write assignments and other
+      // coaches' rows. Non-admins push only their own coach rows for agents
+      // they are assigned to; everything else stays read-only for them.
+      const isAdmin = !!(typeof qaIsWorkspaceAdmin !== 'undefined' && qaIsWorkspaceAdmin) || appData.config.currentUserRole === 'Admin';
+      const ownCoach = isAdmin ? null : (findCoachDirectoryEntry(normalizeCoachIdentity(qaAuthUser.email || '')) || (typeof getActiveCoachContext === 'function' ? getActiveCoachContext()?.coach : null));
+      const ownCoachId = ownCoach ? String(ownCoach.id) : null;
+      const assignedKeys = new Set((appData.coachAssignments || []).map(a => String(a.coachId) + '|' + String(a.agentName || '').trim().toLowerCase()));
+      const canWriteCoachRow = (coachId) => isAdmin || (ownCoachId && String(coachId) === ownCoachId);
+      const writablePlans = plans.filter(r => isAdmin || (canWriteCoachRow(r.coach_id) && assignedKeys.has(r.coach_id + '|' + r.agent_name.trim().toLowerCase())));
+      if (writablePlans.length) {
         const { error } = await sbClient.from('qa_coach_weekly_plans')
-          .upsert(plans, { onConflict: 'workspace_id,id' });
+          .upsert(writablePlans, { onConflict: 'workspace_id,id' });
         if (error) throw error;
       }
 
-      const daily = (appData.teamDailyTracker || []).map(r => ({
+      const daily = (appData.teamDailyTracker || []).filter(r => canWriteCoachRow(r.coachId)).map(r => ({
         id: String(r.id), workspace_id: ws, coach_id: String(r.coachId),
         coach_name: String(r.coachName || ''),
         entry_date: String(r.date || ''),
@@ -10776,7 +10785,7 @@ exception when duplicate_object then null; when undefined_object then null; end 
           agent_id: String(a.agentId || ''), agent_name: String(a.agentName),
           updated_at: now
         }));
-      if (assignments.length) {
+      if (isAdmin && assignments.length) {
         const { error } = await sbClient.from('qa_coach_agent_assignments')
           .upsert(assignments, { onConflict: 'workspace_id,id' });
         if (error) throw error;

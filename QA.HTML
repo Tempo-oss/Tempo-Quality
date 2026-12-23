@@ -1114,7 +1114,7 @@ function mergePreservingRows(localRows, incomingRows, keyFn) {
 }
 function mergeRecoveryCollections(localState, cloudState) {
   const merged = { ...(cloudState || {}) };
-  const keys = ['agentProfiles','teamMembers','teamRoster','teamDistribution','agentGroups','coachAssignments','teamWeeklyPlans','teamDailyTracker'];
+  const keys = ['agentProfiles','teamMembers','teamRoster','teamDistribution','agentGroups','coachAssignments'];
   for (const key of keys) {
     const localRows=Array.isArray(localState?.[key])?localState[key]:[];
     const cloudRows=Array.isArray(merged[key])?merged[key]:[];
@@ -1122,6 +1122,9 @@ function mergeRecoveryCollections(localState, cloudState) {
       (r=>String(r.id||`${r.coachId||r.coach_id||''}|${r.agentId||r.agent_id||''}|${r.agentName||r.agent_name||r.name||''}|${r.weekStart||''}|${r.date||''}`));
     merged[key]=mergePreservingRows(localRows,cloudRows,keyFn);
   }
+  // Weekly plans and daily tracker rows live in their own tables. The copy inside
+  // the workspace snapshot can be old, so it must never replace them.
+  for (const key of ['teamWeeklyPlans','teamDailyTracker']) merged[key]=Array.isArray(localState?.[key])?localState[key]:[];
   return merged;
 }
 // Save state locally (IndexedDB + slim localStorage fallback) + optional cloud metadata push
@@ -1596,6 +1599,7 @@ const { data, error } = await sbClient
 .select('payload')
 .eq('workspace_id', ws)
 .order('audit_date', { ascending: false })
+.order('id', { ascending: true })
 .range(from, from + SUPABASE_FETCH_PAGE - 1);
 if (error) throw error;
 if (!data || data.length === 0) break;
@@ -5029,6 +5033,10 @@ function renderAtaTracker() {
 const mc = document.getElementById('main-content');
 const f = getTabFilter('ata');
 const curW = appData.config.currentWeek;
+// Coaches get a read-only list of the ATA audits submitted for them. The database
+// (row-level security on qa_ata_audits) decides which rows a coach receives.
+const ataReadOnly = appData.config.currentUserRole === 'Coach';
+if (ataReadOnly) uiState.ataShowForm = false;
 const coachDirectory = getCoachDirectory();
 const coachOptionsHtml = coachDirectory.length
   ? coachDirectory.map((coach) => `<option value="${esc(coach.name)}">${esc(coach.name)}</option>`).join('')
@@ -5078,12 +5086,12 @@ ${tabYearSelectHtml('ata', 'renderAtaTracker()', true)}
 </select>
 ${tabDateRangeBarHtml('ata', 'renderAtaTracker()', 'Date Range:')}
 </div>
-<div class="flex flex-wrap gap-2">
+${ataReadOnly ? '<span class="text-xs font-semibold text-slate-500">ATA audits submitted for you</span>' : `<div class="flex flex-wrap gap-2">
 <button onclick="openAtaBulkUploadModal()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5">
 <i data-lucide="upload" class="w-3.5 h-3.5"></i> Bulk Upload ATA (Up to 10k)
 </button>
 <button onclick="uiState.ataShowForm=!uiState.ataShowForm; renderAtaTracker()" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold">+ Add New Audit</button>
-</div>
+</div>`}
 </div>
 <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
 ${kpiTile('Weekly ATA Target', `${wkCount} / ${appData.config.weeklyAuditTarget}`, `${curW} progress`, wkCount >= appData.config.weeklyAuditTarget ? 'text-emerald-600' : 'text-rose-600')}
@@ -5132,7 +5140,7 @@ ${uiState.ataShowForm ? `
 <tr><th class="px-3 py-3">Date</th><th class="px-3 py-3">Auditor</th><th class="px-3 py-3">Audited</th><th class="px-3 py-3">Ticket</th><th class="px-3 py-3 text-right">Aud / My</th><th class="px-3 py-3 text-right">Alignment</th><th class="px-3 py-3">Area / Feedback</th><th class="px-3 py-3"></th></tr>
 </thead>
 <tbody class="divide-y divide-slate-100">
-${pageRows.length === 0 ? `<tr><td colspan="8" class="px-4 py-8 text-center text-slate-400">No ATA audits logged yet. Click Add New Audit or Bulk Upload ATA.</td></tr>` : pageRows.map((a) => `
+${pageRows.length === 0 ? `<tr><td colspan="8" class="px-4 py-8 text-center text-slate-400">${ataReadOnly ? 'No ATA audits have been submitted for you yet.' : 'No ATA audits logged yet. Click Add New Audit or Bulk Upload ATA.'}</td></tr>` : pageRows.map((a) => `
 <tr class="hover:bg-slate-50">
 <td class="px-3 py-2.5 whitespace-nowrap">${esc(a.auditDate)}</td>
 <td class="px-3 py-2.5 font-semibold">${esc(a.auditorName)}</td>
@@ -5141,7 +5149,7 @@ ${pageRows.length === 0 ? `<tr><td colspan="8" class="px-4 py-8 text-center text
 <td class="px-3 py-2.5 text-right whitespace-nowrap">${a.auditorScore}% / ${a.myScore}%</td>
 <td class="px-3 py-2.5 text-right font-extrabold ${a.flagged ? 'text-amber-600' : (a.alignmentScore ?? 0) >= 90 ? 'text-emerald-600' : 'text-rose-600'}">${a.flagged ? 'Flagged' : a.alignmentScore + '%'}</td>
 <td class="px-3 py-2.5 max-w-xs"><strong class="block text-slate-800">${esc(a.areaOfConcern)}</strong><span class="text-[11px] text-slate-500">${esc(a.feedback)}</span></td>
-<td class="px-3 py-2.5 text-right"><button onclick="deleteAtaAudit('${a.id}')" class="text-rose-600 font-semibold">Del</button></td>
+<td class="px-3 py-2.5 text-right">${ataReadOnly ? '' : `<button onclick="deleteAtaAudit('${a.id}')" class="text-rose-600 font-semibold">Del</button>`}</td>
 </tr>`).join('')}
 </tbody>
 </table>
@@ -8654,7 +8662,7 @@ async function loadEvaluationsForComplianceFromSupabase() {
     const ws=sbConfig.workspaceId, fetched=[];
     let from=0;
     while(true){
-      const {data,error}=await sbClient.from('qa_evaluations').select('payload').eq('workspace_id',ws).order('audit_date',{ascending:false}).range(from,from+SUPABASE_FETCH_PAGE-1);
+      const {data,error}=await sbClient.from('qa_evaluations').select('payload').eq('workspace_id',ws).order('audit_date',{ascending:false}).order('id',{ascending:true}).range(from,from+SUPABASE_FETCH_PAGE-1);
       if(error) throw error;
       if(!data?.length) break;
       data.forEach(row=>{if(row?.payload && !isExcludedEvaluation(row.payload)) fetched.push(row.payload);});
@@ -9355,6 +9363,7 @@ const _qaPullWithDedicatedProfiles = pullAllDataFromSupabase;
 pullAllDataFromSupabase = async function(silent=false,onStatus=null) {
   const ok = await _qaPullWithDedicatedProfiles(silent,onStatus);
   if (ok) await loadAgentProfilesFromSupabase(silent);
+  if (ok) await loadCoachPlanningFromSupabase();
   return ok;
 };
 const _qaRemoveAgentProfileCloud = removeAgentProfile;
@@ -9810,8 +9819,6 @@ loadWorkspaceMetadataFromSupabase = async function(silent=true) {
     appData.associates=[];
     appData.teamRoster=Array.isArray(cloud.teamRoster)?cloud.teamRoster:[];
     appData.coachAssignments=Array.isArray(cloud.coachAssignments)?cloud.coachAssignments:[];
-    appData.teamWeeklyPlans=Array.isArray(cloud.teamWeeklyPlans)?cloud.teamWeeklyPlans:[];
-    appData.teamDailyTracker=Array.isArray(cloud.teamDailyTracker)?cloud.teamDailyTracker:[];
     appData.associateSchedule=Array.isArray(cloud.associateSchedule)?cloud.associateSchedule:[];
     appData.associateScheduleDates=Array.isArray(cloud.associateScheduleDates)?cloud.associateScheduleDates:[];
     const merged=mergeRecoveryCollections(appData,cloud);
@@ -10015,9 +10022,8 @@ renderQaDashboard = function() {
   if (uiState.activeNav === 'qa-dashboard') ensureSharedQaDashboardEvaluations();
   const root = document.getElementById('main-content'); if (!root) return;
   const week = getMondayDateString();
-  const role = appData.config.currentUserRole;
-  const ownCoach = role === 'Coach' ? getActiveCoachContext()?.coach : null;
-  const plans = (appData.teamWeeklyPlans || []).filter(p => p.weekStart === week && (!ownCoach || String(p.coachId) === String(ownCoach.id)));
+  // The dashboard is shared: every role sees all coaches' weekly progress.
+  const plans = (appData.teamWeeklyPlans || []).filter(p => p.weekStart === week);
   const totalPlanned = plans.reduce((n,p)=>n+['remote','sbs','coaching'].reduce((m,k)=>m+Math.max(0,Number(p[k+'Planned']||0)),0),0);
   const totalDone = plans.reduce((n,p)=>n+weeklyPlanProgress(p).completed,0);
   const pct = totalPlanned ? Math.round(totalDone/totalPlanned*100) : 0;
@@ -10698,6 +10704,130 @@ exception when duplicate_object then null; when undefined_object then null; end 
 `;
   };
 
+  /* ---- Change-only sync for weekly plans and daily tracker rows ----
+     Uploading every cached row let a browser with an old copy (typically an
+     Admin page load) overwrite newer coach edits. Each record remembers the
+     content last seen in the cloud (cloudSig); only records that differ from
+     it are uploaded. */
+  const planPair = (plannedValue, completedValue) => {
+    const completed = Math.max(0, Number(completedValue || 0));
+    const planned = Math.max(completed, Number(plannedValue || 0)); // database rule: completed <= planned
+    return { planned, completed, progress: planned > 0 ? Math.round((completed / planned) * 100) : 0 };
+  };
+  const planningTables = {
+    plans: {
+      table: 'qa_coach_weekly_plans', key: 'teamWeeklyPlans',
+      row(p) {
+        const weekStart = getMondayDateString(String(p.weekStart || new Date().toISOString().slice(0, 10)));
+        const remote = planPair(p.remotePlanned, p.remoteCompleted);
+        const sbs = planPair(p.sbsPlanned, p.sbsCompleted);
+        const coaching = planPair(p.coachingPlanned, p.coachingCompleted);
+        return {
+          id: String(p.id), coach_id: String(p.coachId), agent_name: String(p.agentName || ''),
+          week_start: weekStart, week_end: getWeekEndDate(weekStart),
+          remote_planned: remote.planned, remote_completed: remote.completed,
+          sbs_planned: sbs.planned, sbs_completed: sbs.completed,
+          coaching_planned: coaching.planned, coaching_completed: coaching.completed,
+          remote_progress: remote.progress, sbs_progress: sbs.progress, coaching_progress: coaching.progress,
+          notes: String(p.notes || '')
+        };
+      },
+      // Show the saved (normalised) values on screen.
+      apply(p, r) {
+        Object.assign(p, {
+          weekStart: r.week_start, weekEnd: r.week_end,
+          remotePlanned: r.remote_planned, remoteCompleted: r.remote_completed, remoteProgress: r.remote_progress,
+          sbsPlanned: r.sbs_planned, sbsCompleted: r.sbs_completed, sbsProgress: r.sbs_progress,
+          coachingPlanned: r.coaching_planned, coachingCompleted: r.coaching_completed, coachingProgress: r.coaching_progress
+        });
+      }
+    },
+    daily: {
+      table: 'qa_coach_daily_tracker', key: 'teamDailyTracker',
+      row(r) {
+        return {
+          id: String(r.id), coach_id: String(r.coachId), coach_name: String(r.coachName || ''),
+          entry_date: String(r.date || ''), activity_type: String(r.activityType || 'Remote Audit'),
+          planned_count: Number(r.plannedCount || 0), completed_count: Number(r.completedCount || 0),
+          notes: String(r.notes || '')
+        };
+      },
+      apply() {}
+    }
+  };
+  const planningSig = row => JSON.stringify(row);
+  // Postgres timestamps end in +00:00; edits made in the browser end in Z. A
+  // record without cloudSig that still has a Postgres timestamp is an untouched
+  // old download, never a local edit.
+  const isUntouchedDownload = rec => /[+-]\d\d(:?\d\d)?$/.test(String(rec.updatedAt || ''));
+  const changedSinceCloud = (spec, rec) => rec.cloudSig
+    ? rec.cloudSig !== planningSig(spec.row(rec))
+    : !isUntouchedDownload(rec);
+  const editedAfter = (rec, cloudTime) => new Date(rec.updatedAt || 0).getTime() > new Date(cloudTime || 0).getTime();
+  const planningWriter = () => {
+    const isAdmin = !!qaIsWorkspaceAdmin || appData.config.currentUserRole === 'Admin';
+    const own = isAdmin ? null : (findCoachDirectoryEntry(normalizeCoachIdentity(qaAuthUser?.email || '')) || getActiveCoachContext()?.coach || null);
+    return { isAdmin, canWrite: rec => isAdmin || Boolean(own && String(rec.coachId) === String(own.id)) };
+  };
+
+  async function pushChangedPlanning(kind, canWrite) {
+    const spec = planningTables[kind], ws = String(sbConfig.workspaceId || 'default');
+    let changed = (appData[spec.key] || []).filter(rec => rec && rec.id && canWrite(rec) && changedSinceCloud(spec, rec));
+    // Records with no known cloud version: upload only if new, or edited after the cloud copy.
+    const unknown = changed.filter(rec => !rec.cloudSig);
+    if (unknown.length) {
+      const cloudTimes = new Map();
+      for (let i = 0; i < unknown.length; i += 100) {
+        const { data, error } = await sbClient.from(spec.table).select('id,updated_at').eq('workspace_id', ws)
+          .in('id', unknown.slice(i, i + 100).map(rec => String(rec.id)));
+        if (error) throw error;
+        (data || []).forEach(row => cloudTimes.set(String(row.id), row.updated_at));
+      }
+      changed = changed.filter(rec => rec.cloudSig || !cloudTimes.has(String(rec.id)) || editedAfter(rec, cloudTimes.get(String(rec.id))));
+    }
+    if (!changed.length) return;
+    const now = new Date().toISOString();
+    const items = changed.map(rec => {
+      const content = spec.row(rec);
+      spec.apply(rec, content);
+      return { rec, sig: planningSig(content), row: { ...content, workspace_id: ws,
+        updated_by: String(rec.updatedBy || qaAuthUser.email || ''), created_at: rec.createdAt || now, updated_at: now } };
+    });
+    const upload = rows => sbClient.from(spec.table).upsert(rows, { onConflict: 'workspace_id,id' });
+    const saved = item => { item.rec.cloudSig = item.sig; item.rec.updatedAt = now; };
+    const failures = [];
+    const { error } = await upload(items.map(item => item.row));
+    if (!error) items.forEach(saved);
+    else if (items.length === 1) throw error;
+    else for (const item of items) { // one rejected row must not block the others
+      const result = await upload([item.row]);
+      if (result.error) failures.push(`${item.rec.agentName || item.rec.coachName || item.rec.id}: ${result.error.message}`);
+      else saved(item);
+    }
+    saveState({ syncMeta: false });
+    if (failures.length) throw new Error(failures.join('; '));
+  }
+
+  // Cloud rows win, except for edits on this device that have not been uploaded yet.
+  window.qaMergeCloudPlanning = function(kind, cloudRecords) {
+    const spec = planningTables[kind], { canWrite } = planningWriter();
+    const local = new Map((appData[spec.key] || []).filter(rec => rec && rec.id).map(rec => [String(rec.id), rec]));
+    let pending = 0;
+    const merged = cloudRecords.map(cloud => {
+      const mine = local.get(String(cloud.id));
+      local.delete(String(cloud.id));
+      const cloudSig = planningSig(spec.row(cloud));
+      if (mine && canWrite(mine) && changedSinceCloud(spec, mine) &&
+          (mine.cloudSig === cloudSig || editedAfter(mine, cloud.updatedAt))) { pending++; return mine; }
+      cloud.cloudSig = cloudSig;
+      return cloud;
+    });
+    // Not in the cloud: keep only records created here that were never uploaded.
+    const unsent = [...local.values()].filter(rec => !rec.cloudSig && canWrite(rec) && changedSinceCloud(spec, rec));
+    if ((pending || unsent.length) && sbConfig.autoSync) scheduleCoachPlanningSync();
+    return [...unsent, ...merged];
+  };
+
   // Reliable save: await Supabase writes, surface database errors, and verify
   // the saved rows can be read back before telling the user the save succeeded.
   syncCoachPlanningToSupabase = async function(silent = false) {
@@ -10705,78 +10835,11 @@ exception when duplicate_object then null; when undefined_object then null; end 
     try {
       const ws = String(sbConfig.workspaceId || 'default');
       const now = new Date().toISOString();
-      const plans = (appData.teamWeeklyPlans || []).map(p => {
-        const weekStart = getMondayDateString(String(p.weekStart || new Date().toISOString().slice(0, 10)));
-        const normalizePair = (plannedValue, completedValue) => {
-          const completed = Math.max(0, Number(completedValue || 0));
-          const planned = Math.max(completed, Number(plannedValue || 0));
-          return { planned, completed, progress: planned > 0 ? Math.round((completed / planned) * 100) : 0 };
-        };
-        const remote = normalizePair(p.remotePlanned, p.remoteCompleted);
-        const sbs = normalizePair(p.sbsPlanned, p.sbsCompleted);
-        const coaching = normalizePair(p.coachingPlanned, p.coachingCompleted);
-        Object.assign(p, {
-          weekStart,
-          weekEnd: getWeekEndDate(weekStart),
-          remotePlanned: remote.planned,
-          remoteCompleted: remote.completed,
-          sbsPlanned: sbs.planned,
-          sbsCompleted: sbs.completed,
-          coachingPlanned: coaching.planned,
-          coachingCompleted: coaching.completed,
-          remoteProgress: remote.progress,
-          sbsProgress: sbs.progress,
-          coachingProgress: coaching.progress
-        });
-        return {
-          id: String(p.id), workspace_id: ws, coach_id: String(p.coachId),
-          agent_name: String(p.agentName || ''),
-          week_start: String(p.weekStart || ''), week_end: String(p.weekEnd || ''),
-          remote_planned: Number(p.remotePlanned || 0),
-          remote_completed: Number(p.remoteCompleted || 0),
-          sbs_planned: Number(p.sbsPlanned || 0),
-          sbs_completed: Number(p.sbsCompleted || 0),
-          coaching_planned: Number(p.coachingPlanned || 0),
-          coaching_completed: Number(p.coachingCompleted || 0),
-          remote_progress: Number(p.remoteProgress || 0),
-          sbs_progress: Number(p.sbsProgress || 0),
-          coaching_progress: Number(p.coachingProgress || 0),
-          updated_by: String(p.updatedBy || qaAuthUser.email || ''),
-          notes: String(p.notes || ''),
-          created_at: p.createdAt || now, updated_at: now
-        };
-      });
       // Row-level security: only Admins may write assignments and other
-      // coaches' rows. Non-admins push only their own coach rows for agents
-      // they are assigned to; everything else stays read-only for them.
-      const isAdmin = !!(typeof qaIsWorkspaceAdmin !== 'undefined' && qaIsWorkspaceAdmin) || appData.config.currentUserRole === 'Admin';
-      const ownCoach = isAdmin ? null : (findCoachDirectoryEntry(normalizeCoachIdentity(qaAuthUser.email || '')) || (typeof getActiveCoachContext === 'function' ? getActiveCoachContext()?.coach : null));
-      const ownCoachId = ownCoach ? String(ownCoach.id) : null;
-      const assignedKeys = new Set((appData.coachAssignments || []).map(a => String(a.coachId) + '|' + String(a.agentName || '').trim().toLowerCase()));
-      const canWriteCoachRow = (coachId) => isAdmin || (ownCoachId && String(coachId) === ownCoachId);
-      const writablePlans = plans.filter(r => isAdmin || (canWriteCoachRow(r.coach_id) && assignedKeys.has(r.coach_id + '|' + r.agent_name.trim().toLowerCase())));
-      if (writablePlans.length) {
-        const { error } = await sbClient.from('qa_coach_weekly_plans')
-          .upsert(writablePlans, { onConflict: 'workspace_id,id' });
-        if (error) throw error;
-      }
-
-      const daily = (appData.teamDailyTracker || []).filter(r => canWriteCoachRow(r.coachId)).map(r => ({
-        id: String(r.id), workspace_id: ws, coach_id: String(r.coachId),
-        coach_name: String(r.coachName || ''),
-        entry_date: String(r.date || ''),
-        activity_type: String(r.activityType || 'Remote Audit'),
-        planned_count: Number(r.plannedCount || 0),
-        completed_count: Number(r.completedCount || 0),
-        updated_by: String(r.updatedBy || qaAuthUser.email || ''),
-        notes: String(r.notes || ''),
-        created_at: r.createdAt || now, updated_at: now
-      }));
-      if (daily.length) {
-        const { error } = await sbClient.from('qa_coach_daily_tracker')
-          .upsert(daily, { onConflict: 'workspace_id,id' });
-        if (error) throw error;
-      }
+      // coaches' rows. Everyone uploads only the rows they changed.
+      const { isAdmin, canWrite } = planningWriter();
+      await pushChangedPlanning('plans', canWrite);
+      await pushChangedPlanning('daily', canWrite);
 
       const assignments = (appData.coachAssignments || []).filter(a => a.coachId && a.agentName)
         .map(a => ({
@@ -11113,7 +11176,7 @@ exception when duplicate_object then null; when undefined_object then null; end 
         qaOwner: String(row.qa_owner || '')
       })).filter(row => row.coachId && row.agentName);
 
-      appData.teamWeeklyPlans = planRows.map(row => ({
+      appData.teamWeeklyPlans = qaMergeCloudPlanning('plans', planRows.map(row => ({
         id: String(row.id || ''),
         coachId: String(row.coach_id || ''),
         coachName: coachName(row.coach_id),
@@ -11133,9 +11196,9 @@ exception when duplicate_object then null; when undefined_object then null; end 
         notes: String(row.notes || ''),
         createdAt: row.created_at || '',
         updatedAt: row.updated_at || ''
-      }));
+      })));
 
-      appData.teamDailyTracker = dailyRows.map(row => ({
+      appData.teamDailyTracker = qaMergeCloudPlanning('daily', dailyRows.map(row => ({
         id: String(row.id || ''),
         coachId: String(row.coach_id || ''),
         coachName: String(row.coach_name || coachName(row.coach_id)),
@@ -11147,7 +11210,7 @@ exception when duplicate_object then null; when undefined_object then null; end 
         notes: String(row.notes || ''),
         createdAt: row.created_at || '',
         updatedAt: row.updated_at || ''
-      }));
+      })));
 
       if (typeof ensureCoachProfileAssignments === 'function') ensureCoachProfileAssignments();
       saveState({ syncMeta: false });

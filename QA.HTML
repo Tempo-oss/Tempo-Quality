@@ -541,6 +541,14 @@ agentProfiles: [],
 accessUsers: []
 };
 }
+// The role comes only from the signed-in user's database access. Downloaded or
+// default settings say 'Admin' and must never replace it.
+function keepSignedInRole(config) {
+try {
+if (qaAuthUser && appData?.config?.currentUserRole) return { ...config, currentUserRole: appData.config.currentUserRole };
+} catch (err) { /* first load: nobody is signed in yet */ }
+return config;
+}
 function normalizeLoadedState(parsed) {
 const defaults = createCleanInitialState();
 if (!parsed || typeof parsed !== 'object') return defaults;
@@ -553,7 +561,7 @@ const dedupedAta = Array.isArray(parsed.ataAudits)
 return {
 ...defaults,
 ...parsed,
-config: { ...defaults.config, ...(parsed.config || {}) },
+config: keepSignedInRole({ ...defaults.config, ...(parsed.config || {}) }),
 teamMembers: Array.isArray(parsed.teamMembers) && parsed.teamMembers.length ? parsed.teamMembers : defaults.teamMembers,
 rawEvaluations: dedupedEvals,
 calibrations: Array.isArray(parsed.calibrations) ? parsed.calibrations : [],
@@ -10765,7 +10773,7 @@ exception when duplicate_object then null; when undefined_object then null; end 
     : !isUntouchedDownload(rec);
   const editedAfter = (rec, cloudTime) => new Date(rec.updatedAt || 0).getTime() > new Date(cloudTime || 0).getTime();
   const planningWriter = () => {
-    const isAdmin = !!qaIsWorkspaceAdmin || appData.config.currentUserRole === 'Admin';
+    const isAdmin = !!qaIsWorkspaceAdmin; // database admin list only, never the on-screen role
     const own = isAdmin ? null : (findCoachDirectoryEntry(normalizeCoachIdentity(qaAuthUser?.email || '')) || getActiveCoachContext()?.coach || null);
     return { isAdmin, canWrite: rec => isAdmin || Boolean(own && String(rec.coachId) === String(own.id)) };
   };

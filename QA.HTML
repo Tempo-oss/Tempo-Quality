@@ -8457,7 +8457,8 @@ function renderAgentProfilesPanel(coachId, compact = false) {
     const entries = type => sharedAgentRecords(selected, type).filter(x => matchesDateRange(x.date, pf.dateStart, pf.dateEnd)).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const coachingEntries = entries('coaching').filter(x => String(x.type || 'Coaching').toLowerCase() !== 'sbs');
     const renderRecord = (x, recordLabel='') => { const isInsight=recordLabel==='Quality Insights'; const tone=x.sentiment==='positive'?'border-l-4 border-l-emerald-500 bg-emerald-50/70':x.sentiment==='negative'?'border-l-4 border-l-rose-500 bg-rose-50/70':'border-l-4 border-l-slate-300 bg-slate-50'; const badge=x.sentiment==='positive'?'<span class="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-bold">POSITIVE</span>':x.sentiment==='negative'?'<span class="rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-bold">NEGATIVE</span>':''; return `<div class="border-t border-slate-100 pt-2 text-xs ${isInsight?`rounded-lg ${tone} p-3 mt-2`:''}"><div class="flex justify-between items-center gap-2"><strong>${esc(x.title || x.focus || x.type || 'Record')}</strong><div class="flex items-center gap-2">${isInsight?badge:''}<span class="text-slate-400">${esc(x.date || '')}</span></div></div><p class="text-slate-600 whitespace-pre-wrap mt-1">${esc(x.notes || x.description || x.text || '')}</p>${x.qipData?.introduction?`<p class="mt-2"><b>Introduction:</b> ${esc(x.qipData.introduction)}</p>`:''}${x.qipData?.empowerment?`<p class="mt-1"><b>Empowerment:</b> ${esc(x.qipData.empowerment)}</p>`:''}${(x.qipData?.focusAreas||[]).map(a=>`<div class="mt-2 rounded-lg bg-slate-50 p-2"><b>${esc(a.title)}</b>${a.expectation?`<p>Expectation: ${esc(a.expectation)}</p>`:''}${a.actionPlan?`<p>Action plan: ${esc(a.actionPlan)}</p>`:''}${a.goal?`<p>Goal: ${esc(a.goal)}</p>`:''}</div>`).join('')}${x.status?`<span class="inline-block mt-1 text-[10px] font-bold text-indigo-700">${esc(x.status)}</span>`:''}</div>`; }
-    const recordList = (items, label) => { const typeKey = /coaching/i.test(label)?'coaching':(/insight/i.test(label)?'insights':(/qip/i.test(label)?'qip':'actions')); return `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(x=>`${renderRecord(x,label)}<div class="flex justify-end gap-3 -mt-1">${typeKey==='insights'?`<button type="button" onclick="copyAgentQualityInsight('${selected.id}','${x.id}')" class="text-[10px] text-indigo-600 hover:underline inline-flex items-center gap-1"><i data-lucide="copy" class="w-3 h-3"></i>Copy insight</button>`:''}<button type="button" onclick="deleteAgentDevelopmentRecord('${selected.id}','${typeKey}','${x.id}')" class="text-[10px] text-rose-600 hover:underline">Delete record</button></div>`).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`; };
+    const editLink = (type, id) => qaIsWorkspaceAdmin ? `<button type="button" onclick="openAgentRecordEditor('${selected.id}','${type}','${id}')" class="text-[10px] text-indigo-600 hover:underline">Edit</button>` : '';
+    const recordList = (items, label) => { const typeKey = /coaching/i.test(label)?'coaching':(/insight/i.test(label)?'insights':(/qip/i.test(label)?'qip':'actions')); return `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(x=>`${renderRecord(x,label)}<div class="flex justify-end gap-3 -mt-1">${typeKey==='insights'?`<button type="button" onclick="copyAgentQualityInsight('${selected.id}','${x.id}')" class="text-[10px] text-indigo-600 hover:underline inline-flex items-center gap-1"><i data-lucide="copy" class="w-3 h-3"></i>Copy insight</button>`:''}${editLink(typeKey,x.id)}<button type="button" onclick="deleteAgentDevelopmentRecord('${selected.id}','${typeKey}','${x.id}')" class="text-[10px] text-rose-600 hover:underline">Delete record</button></div>`).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`; };
     const sbsHistory = sbsRows.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     detail = `<div class="space-y-4 border-t border-slate-200 pt-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -8529,7 +8530,7 @@ function renderAgentProfilesPanel(coachId, compact = false) {
           <textarea name="notes" placeholder="Expected outcome / support needed" class="md:col-span-4 rounded-lg border border-slate-300 px-3 py-2 text-xs" rows="2"></textarea>
           <button class="md:col-span-4 rounded-lg bg-rose-600 text-white px-3 py-2 text-xs font-semibold">Add to Action Tracker</button>
         </form>
-        ${actions.length ? actions.map(a=>`<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs"><div><strong>${esc(a.title)}</strong><p class="text-slate-500">Assigned ${esc(a.date||'')} · Due ${esc(a.dueDate||'No due date')} ${a.notes?'· '+esc(a.notes):''}</p></div><select onchange="updateAgentActionStatus('${selected.id}','${a.id}',this.value)" class="rounded-lg border border-slate-300 px-2 py-1 text-xs"><option ${a.status==='Open'?'selected':''}>Open</option><option ${a.status==='In Progress'?'selected':''}>In Progress</option><option ${a.status==='Completed'?'selected':''}>Completed</option></select></div>`).join('') : '<p class="text-[11px] text-slate-400">No action items assigned.</p>'}
+        ${actions.length ? actions.map(a=>`<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs"><div><strong>${esc(a.title)}</strong><p class="text-slate-500">Assigned ${esc(a.date||'')} · Due ${esc(a.dueDate||'No due date')} ${a.notes?'· '+esc(a.notes):''}</p></div><div class="flex items-center gap-3">${editLink('actions',a.id)}<select onchange="updateAgentActionStatus('${selected.id}','${a.id}',this.value)" class="rounded-lg border border-slate-300 px-2 py-1 text-xs"><option ${a.status==='Open'?'selected':''}>Open</option><option ${a.status==='In Progress'?'selected':''}>In Progress</option><option ${a.status==='Completed'?'selected':''}>Completed</option></select></div></div>`).join('') : '<p class="text-[11px] text-slate-400">No action items assigned.</p>'}
       </section>
     </div>`;
   }
@@ -8567,6 +8568,61 @@ function addAgentDevelopmentRecord(e, agentId, type) {
     });
     else showToast('Action saved, but the assigned coach has no matching coach profile.', 'warning');
   }
+}
+// Admin-only editor for coaching, insight, QIP and action records.
+function openAgentRecordEditor(agentId, type, recordId) {
+  if (!qaIsWorkspaceAdmin) return showToast('Only an Admin can edit records.', 'error');
+  const owner = agentRecordOwner(agentId, type, recordId);
+  const row = owner?.[type]?.find(r => String(r.id) === String(recordId));
+  if (!row) return showToast('Record not found. Refresh and try again.', 'warning');
+  const box = 'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-normal text-slate-800';
+  const input = (name, label, value, attrs='') => `<label class="block text-[11px] font-semibold text-slate-600">${label}<input name="${name}" value="${esc(value)}" ${attrs} class="${box}"/></label>`;
+  const area = (name, label, value, rows=3) => `<label class="block text-[11px] font-semibold text-slate-600">${label}<textarea name="${name}" rows="${rows}" class="${box}">${esc(value)}</textarea></label>`;
+  const select = (name, label, value, options) => {
+    // Keep a value the list does not offer, so saving never changes it silently.
+    const list = !value || options.some(o => o[0] === value) ? options : [[value, value], ...options];
+    return `<label class="block text-[11px] font-semibold text-slate-600">${label}<select name="${name}" class="${box}">${list.map(([v,t]) => `<option value="${esc(v)}" ${v===value?'selected':''}>${esc(t)}</option>`).join('')}</select></label>`;
+  };
+  const same = values => values.map(v => [v, v]);
+  const names = {coaching:'Coaching Record', insights:'Quality Insight', qip:'QIP', actions:'Action Item'};
+  let fields = input('date', type==='actions'?'Assigned date':'Date', row.date, 'type="date" required') + input('title', 'Title', row.title, 'required');
+  if (type === 'coaching') fields += select('status', 'Status', row.status, same(['Completed','Scheduled','Pending'])) + area('notes', 'Feedback, development points and next steps', row.notes, 6);
+  if (type === 'insights') fields += select('sentiment', 'Insight type', row.sentiment || 'positive', [['positive','Positive insight · Green'],['negative','Negative insight · Red']]) + area('notes', 'Evidence, impact and recommended action', row.notes, 5);
+  if (type === 'actions') fields += input('dueDate', 'Due date', row.dueDate, 'type="date"') + select('status', 'Status', row.status, same(['Open','In Progress','Completed'])) + area('notes', 'Expected outcome / support needed', row.notes);
+  if (type === 'qip') {
+    const q = row.qipData || {}, areas = q.focusAreas || [];
+    fields += area('introduction', 'Performance background', q.introduction) + area('empowerment', 'Empowerment statement', q.empowerment, 2) +
+      Array.from({length:Math.max(3, areas.length)}, (_, i) => `<div class="rounded-lg border border-slate-200 p-3 space-y-2">${input('focusTitle'+i, 'Focus area '+(i+1), areas[i]?.title)}${area('expectation'+i, 'Expectation', areas[i]?.expectation, 2)}${area('actionPlan'+i, 'Action plan', areas[i]?.actionPlan, 2)}${input('goal'+i, 'Goal', areas[i]?.goal)}</div>`).join('') +
+      area('supportPlan', 'Support plan', q.supportPlan, 2) + area('consequences', 'Review expectations / next steps', q.consequences, 2);
+  }
+  openModal(`<div class="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl space-y-4">
+    <div class="flex items-center justify-between gap-3"><h3 class="text-sm font-bold text-slate-900">Edit ${names[type] || 'Record'} · ${esc(owner.name)}</h3><button type="button" onclick="closeModal()" aria-label="Close" class="text-lg leading-none text-slate-400 hover:text-slate-700">×</button></div>
+    <form id="agent-record-editor" onsubmit="saveAgentRecordEdit(event,'${esc(agentId)}','${esc(type)}','${esc(recordId)}')" class="space-y-3">${fields}
+      <div class="flex justify-end gap-2 pt-1"><button type="button" onclick="closeModal()" class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button><button class="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white">Save changes</button></div>
+    </form></div>`);
+}
+function saveAgentRecordEdit(e, agentId, type, recordId) {
+  e.preventDefault();
+  if (!qaIsWorkspaceAdmin) return showToast('Only an Admin can edit records.', 'error');
+  const data = Object.fromEntries(new FormData(e.currentTarget).entries());
+  // Look the record up again: a live refresh may have replaced it while the editor was open.
+  const owner = agentRecordOwner(agentId, type, recordId);
+  const row = owner?.[type]?.find(r => String(r.id) === String(recordId));
+  if (!row) return showToast('This record was deleted while you were editing it.', 'warning');
+  ['title','notes'].forEach(k => { if (k in data) row[k] = data[k].trim(); });
+  ['date','status','sentiment','dueDate'].forEach(k => { if (k in data) row[k] = data[k]; });
+  if (type === 'qip') {
+    const text = k => String(data[k] || '').trim();
+    const count = Object.keys(data).filter(k => k.startsWith('focusTitle')).length;
+    row.qipData = {...(row.qipData || {}), introduction:text('introduction'), empowerment:text('empowerment'), supportPlan:text('supportPlan'), consequences:text('consequences'),
+      focusAreas:Array.from({length:count}, (_, i) => ({title:text('focusTitle'+i), expectation:text('expectation'+i), actionPlan:text('actionPlan'+i), goal:text('goal'+i)})).filter(a => a.title || a.expectation || a.actionPlan || a.goal)};
+  }
+  row.updatedAt = new Date().toISOString();
+  row.updatedBy = qaAuthUser?.email || '';
+  closeModal();
+  saveState();
+  renderApp();
+  confirmAgentRecordSaved(owner.id, type, recordId, row.updatedAt);
 }
 function updateAgentActionStatus(agentId, actionId, status) { const a=agentRecordOwner(agentId,'actions',actionId), item=a?.actions?.find(x=>x.id===actionId); if(!item)return; if(!canWriteAgentProfile(a)){renderApp();return showToast('This action was added by another coach. Only they or an Admin can change it.','warning');} item.status=status; item.updatedAt=new Date().toISOString(); saveState(); renderApp(); }
 function removeAgentProfile(agentId) { if(!confirm('Remove this agent profile and its coaching records?'))return; appData.agentProfiles=agentProfileStore().filter(a=>a.id!==agentId); uiState.selectedAgentProfileId=null; saveState(); renderApp(); }
@@ -9416,7 +9472,7 @@ async function pushChangedAgentProfiles(silent) {
       saved.forEach(p => {
         const key = profileKey(p), current = (appData.agentProfiles || []).find(x => profileKey(x) === key);
         if (current) Object.assign(current, mergeAgentProfile(current, p, profileCloud.get(key)));
-        profileCloud.set(key, p);
+        profileCloud.set(key, JSON.parse(JSON.stringify(p)));
         known.add(key);
       });
       writeKnownProfiles(known);
@@ -9471,14 +9527,14 @@ function unsentProfileRecords(profile) {
     return (profile[type] || []).some(r => !saved.has(profileRecordKey(r)));
   });
 }
-async function confirmAgentRecordSaved(profileId, type, recordId) {
+async function confirmAgentRecordSaved(profileId, type, recordId, updatedAt = '') {
   await syncAgentProfilesToSupabase(true);
-  const saved = (profileCloud.get(String(profileId))?.[type] || []).some(r => String(r.id) === String(recordId));
-  if (saved) return showToast('Agent record saved.');
+  const saved = (profileCloud.get(String(profileId))?.[type] || []).some(r => String(r.id) === String(recordId) && (!updatedAt || r.updatedAt === updatedAt));
+  if (saved) return showToast(updatedAt ? 'Changes saved.' : 'Agent record saved.');
   const profile = (appData.agentProfiles || []).find(p => profileKey(p) === String(profileId));
   const reason = window._qaProfileSyncError || (profile && !canWriteAgentProfile(profile)
     ? 'this agent is not assigned to your coach profile' : 'no connection to the database');
-  showToast('Record is on this device only. Cloud save failed: ' + reason, 'error');
+  showToast((updatedAt ? 'Changes are' : 'Record is') + ' on this device only. Cloud save failed: ' + reason, 'error');
 }
 
 const _qaSaveStateWithDedicatedProfiles = saveState;

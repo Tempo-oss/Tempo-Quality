@@ -1122,17 +1122,18 @@ function mergePreservingRows(localRows, incomingRows, keyFn) {
 }
 function mergeRecoveryCollections(localState, cloudState) {
   const merged = { ...(cloudState || {}) };
-  const keys = ['agentProfiles','teamMembers','teamRoster','teamDistribution','agentGroups','coachAssignments'];
+  const keys = ['teamMembers','teamRoster','teamDistribution','agentGroups','coachAssignments'];
   for (const key of keys) {
     const localRows=Array.isArray(localState?.[key])?localState[key]:[];
     const cloudRows=Array.isArray(merged[key])?merged[key]:[];
-    const keyFn = key==='agentProfiles' ? (r=>String(r.id||r.agentId||r.agentName||r.name||JSON.stringify(r))) :
-      (r=>String(r.id||`${r.coachId||r.coach_id||''}|${r.agentId||r.agent_id||''}|${r.agentName||r.agent_name||r.name||''}|${r.weekStart||''}|${r.date||''}`));
+    const keyFn = (r=>String(r.id||`${r.coachId||r.coach_id||''}|${r.agentId||r.agent_id||''}|${r.agentName||r.agent_name||r.name||''}|${r.weekStart||''}|${r.date||''}`));
     merged[key]=mergePreservingRows(localRows,cloudRows,keyFn);
   }
   // Weekly plans and daily tracker rows live in their own tables. The copy inside
   // the workspace snapshot can be old, so it must never replace them.
   for (const key of ['teamWeeklyPlans','teamDailyTracker']) merged[key]=Array.isArray(localState?.[key])?localState[key]:[];
+  // Agent profiles (coaching, insights, QIPs, actions) also have their own table.
+  if (localState?.agentProfiles?.length) merged.agentProfiles=localState.agentProfiles;
   return merged;
 }
 // Save state locally (IndexedDB + slim localStorage fallback) + optional cloud metadata push
@@ -8371,8 +8372,25 @@ document.getElementById('main-content').innerHTML = `
 // AGENT DEVELOPMENT PROFILES — COACH ASSIGNMENT, COACHING, INSIGHTS, QIP & ACTIONS
 // =========================================================================
 function agentProfileStore() { if (!Array.isArray(appData.agentProfiles)) appData.agentProfiles = []; return appData.agentProfiles; }
+// An associate can have a profile under more than one coach. Their records are shown together.
+function sameAssociateProfiles(profile) {
+  const name = normalizeCoachIdentity(profile?.name);
+  const agentId = String(profile?.agentId || '');
+  return agentProfileStore().filter(p => p === profile ||
+    (name && normalizeCoachIdentity(p.name) === name) || (agentId && String(p.agentId || '') === agentId));
+}
+function sharedAgentRecords(profile, type) {
+  const rows = new Map();
+  sameAssociateProfiles(profile).forEach(p => (p[type] || []).forEach(r => { if (r) rows.set(String(r.id || JSON.stringify(r)), r); }));
+  return [...rows.values()];
+}
+function agentRecordOwner(agentId, type, recordId) {
+  const agent = agentProfileStore().find(a => String(a.id) === String(agentId));
+  const has = p => (p?.[type] || []).some(r => String(r.id) === String(recordId));
+  return has(agent) ? agent : (agent ? sameAssociateProfiles(agent).find(has) : null);
+}
 function copyAgentQualityInsight(agentId, recordId) {
-  const agent = agentProfileStore().find(a => a.id === agentId);
+  const agent = agentRecordOwner(agentId, 'insights', recordId);
   const insight = (agent?.insights || []).find(x => x.id === recordId);
   if (!insight) return showToast('Insight not found.', 'warning');
   const text = [
@@ -8435,8 +8453,8 @@ function renderAgentProfilesPanel(coachId, compact = false) {
     const sbsRows = agentSbsRows(selected.name).filter(r => matchesDateRange(r.date, pf.dateStart, pf.dateEnd));
     const sbsCompletedRows = sbsRows.filter(r => r.sbsCompleted || /^(completed|complete|done|closed)$/i.test(String(r.status || '')));
     const sbsPct = sbsRows.length ? Math.round(sbsCompletedRows.length / sbsRows.length * 1000) / 10 : null;
-    const actions = selected.actions || [];
-    const entries = type => (selected[type] || []).filter(x => matchesDateRange(x.date, pf.dateStart, pf.dateEnd)).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const actions = sharedAgentRecords(selected, 'actions');
+    const entries = type => sharedAgentRecords(selected, type).filter(x => matchesDateRange(x.date, pf.dateStart, pf.dateEnd)).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     const coachingEntries = entries('coaching').filter(x => String(x.type || 'Coaching').toLowerCase() !== 'sbs');
     const renderRecord = (x, recordLabel='') => { const isInsight=recordLabel==='Quality Insights'; const tone=x.sentiment==='positive'?'border-l-4 border-l-emerald-500 bg-emerald-50/70':x.sentiment==='negative'?'border-l-4 border-l-rose-500 bg-rose-50/70':'border-l-4 border-l-slate-300 bg-slate-50'; const badge=x.sentiment==='positive'?'<span class="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-bold">POSITIVE</span>':x.sentiment==='negative'?'<span class="rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-bold">NEGATIVE</span>':''; return `<div class="border-t border-slate-100 pt-2 text-xs ${isInsight?`rounded-lg ${tone} p-3 mt-2`:''}"><div class="flex justify-between items-center gap-2"><strong>${esc(x.title || x.focus || x.type || 'Record')}</strong><div class="flex items-center gap-2">${isInsight?badge:''}<span class="text-slate-400">${esc(x.date || '')}</span></div></div><p class="text-slate-600 whitespace-pre-wrap mt-1">${esc(x.notes || x.description || x.text || '')}</p>${x.qipData?.introduction?`<p class="mt-2"><b>Introduction:</b> ${esc(x.qipData.introduction)}</p>`:''}${x.qipData?.empowerment?`<p class="mt-1"><b>Empowerment:</b> ${esc(x.qipData.empowerment)}</p>`:''}${(x.qipData?.focusAreas||[]).map(a=>`<div class="mt-2 rounded-lg bg-slate-50 p-2"><b>${esc(a.title)}</b>${a.expectation?`<p>Expectation: ${esc(a.expectation)}</p>`:''}${a.actionPlan?`<p>Action plan: ${esc(a.actionPlan)}</p>`:''}${a.goal?`<p>Goal: ${esc(a.goal)}</p>`:''}</div>`).join('')}${x.status?`<span class="inline-block mt-1 text-[10px] font-bold text-indigo-700">${esc(x.status)}</span>`:''}</div>`; }
     const recordList = (items, label) => { const typeKey = /coaching/i.test(label)?'coaching':(/insight/i.test(label)?'insights':(/qip/i.test(label)?'qip':'actions')); return `<div class="rounded-xl border border-slate-200 p-3 space-y-2"><h5 class="text-xs font-bold text-slate-800">${label}</h5>${items.length ? items.map(x=>`${renderRecord(x,label)}<div class="flex justify-end gap-3 -mt-1">${typeKey==='insights'?`<button type="button" onclick="copyAgentQualityInsight('${selected.id}','${x.id}')" class="text-[10px] text-indigo-600 hover:underline inline-flex items-center gap-1"><i data-lucide="copy" class="w-3 h-3"></i>Copy insight</button>`:''}<button type="button" onclick="deleteAgentDevelopmentRecord('${selected.id}','${typeKey}','${x.id}')" class="text-[10px] text-rose-600 hover:underline">Delete record</button></div>`).join('') : '<p class="text-[11px] text-slate-400">No records in this period.</p>'}</div>`; };
@@ -8533,11 +8551,11 @@ function addAgentProfile(e) {
 function addAgentDevelopmentRecord(e, agentId, type) {
   e.preventDefault(); const a=agentProfileStore().find(x=>x.id===agentId); if(!a) return;
   const f=e.currentTarget, data=Object.fromEntries(new FormData(f).entries());
-  const row={id:'rec-'+Date.now(),date:data.date||new Date().toISOString().slice(0,10),title:(data.title||'').trim(),notes:(data.notes||'').trim(),status:data.status||'Recorded',type:type==='coaching'?'Coaching':(data.type||type)};
+  const row={id:'rec-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),createdAt:new Date().toISOString(),createdBy:qaAuthUser?.email||'',date:data.date||new Date().toISOString().slice(0,10),title:(data.title||'').trim(),notes:(data.notes||'').trim(),status:data.status||'Recorded',type:type==='coaching'?'Coaching':(data.type||type)};
    if(type==='insights') row.sentiment=data.sentiment==='negative'?'negative':'positive';
   if(type==='qip') { row.qipData={introduction:data.introduction||'',empowerment:data.empowerment||'',focusAreas:Array.from({length:5},(_,i)=>({title:(data['focusTitle'+(i+1)]||'').trim(),expectation:(data['expectation'+(i+1)]||'').trim(),actionPlan:(data['actionPlan'+(i+1)]||'').trim(),goal:(data['goal'+(i+1)]||'').trim()})).filter(a=>a.title||a.expectation||a.actionPlan||a.goal),supportPlan:data.supportPlan||'',consequences:data.consequences||'',targets:Array.from({length:4},(_,i)=>({week:data['targetWeek'+(i+1)]||('Week '+(i+1)),required:data['targetRequired'+(i+1)]||'',achieved:data['targetAchieved'+(i+1)]||'',notes:data['targetNotes'+(i+1)]||''})).filter(t=>t.required||t.achieved||t.notes)}; }
   if(type==='actions'){row.status='Open';row.dueDate=data.dueDate||'';row.assignedBy=qaAuthUser?.email||'Tempo QA Workspace';row.agentName=a.name;row.coachId=a.coachId;}
-  if(!Array.isArray(a[type])) a[type]=[]; a[type].unshift(row); saveState(); renderApp(); showToast('Agent record saved.');
+  if(!Array.isArray(a[type])) a[type]=[]; a[type].unshift(row); saveState(); renderApp(); confirmAgentRecordSaved(a.id,type,row.id);
   if(type==='actions') {
     const assignedCoach=(appData.teamMembers||[]).find(m=>m.id===a.coachId);
     if(assignedCoach) sendCoachEventNotification(assignedCoach,'Action assigned',{
@@ -8550,7 +8568,7 @@ function addAgentDevelopmentRecord(e, agentId, type) {
     else showToast('Action saved, but the assigned coach has no matching coach profile.', 'warning');
   }
 }
-function updateAgentActionStatus(agentId, actionId, status) { const a=agentProfileStore().find(x=>x.id===agentId), item=a?.actions?.find(x=>x.id===actionId); if(!item)return; item.status=status; item.updatedAt=new Date().toISOString(); saveState(); renderApp(); }
+function updateAgentActionStatus(agentId, actionId, status) { const a=agentRecordOwner(agentId,'actions',actionId), item=a?.actions?.find(x=>x.id===actionId); if(!item)return; if(!canWriteAgentProfile(a)){renderApp();return showToast('This action was added by another coach. Only they or an Admin can change it.','warning');} item.status=status; item.updatedAt=new Date().toISOString(); saveState(); renderApp(); }
 function removeAgentProfile(agentId) { if(!confirm('Remove this agent profile and its coaching records?'))return; appData.agentProfiles=agentProfileStore().filter(a=>a.id!==agentId); uiState.selectedAgentProfileId=null; saveState(); renderApp(); }
 // Coach tab: retain the existing KPI scorecard and add the assigned-agent workspace beneath it.
 const renderCoachKpisBase = renderIndividualKpis;
@@ -9305,26 +9323,110 @@ async function deleteCoachSelfServicePlan(id, coachId, agentName) {
 
 
 /* ===== Dedicated cloud persistence for every associate profile field ===== */
-async function syncAgentProfilesToSupabase(silent = false) {
+// Several people edit these profiles, so a browser never replaces a cloud row with
+// its own copy: records are combined by id and only changed profiles are uploaded.
+// Deleted records are remembered in deletedRecordIds, so a record that is merely
+// missing from one side is never treated as deleted.
+const PROFILE_RECORD_TYPES = ['coaching','insights','qip','qips','actions'];
+const profileCloud = new Map(); // profile id -> profile as last seen in the cloud
+let profileCloudLoaded = false;
+let profileSyncQueue = Promise.resolve();
+const profileKey = p => String(p.id || p.agentId || p.agentName || p.name || '');
+const profileRecordKey = r => String(r?.id || JSON.stringify(r));
+function profileSig(value) {
+  return JSON.stringify(value, (k, v) => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(x => [x, v[x]])) : v);
+}
+function mergeAgentProfile(local, cloud, base) {
+  if (!local) return cloud;
+  if (!cloud) return local;
+  const out = {...local, ...cloud};
+  // A field edited here since the last load wins; otherwise the cloud value does.
+  if (base) Object.keys(local).forEach(k => {
+    if (!PROFILE_RECORD_TYPES.includes(k) && profileSig(local[k]) !== profileSig(base[k])) out[k] = local[k];
+  });
+  const deleted = new Set([...(cloud.deletedRecordIds || []), ...(local.deletedRecordIds || [])].map(String));
+  if (deleted.size) out.deletedRecordIds = [...deleted].sort();
+  PROFILE_RECORD_TYPES.forEach(type => {
+    if (!Array.isArray(local[type]) && !Array.isArray(cloud[type])) return;
+    const rows = new Map((cloud[type] || []).filter(Boolean).map(r => [profileRecordKey(r), r]));
+    const added = [];
+    (local[type] || []).filter(Boolean).forEach(r => {
+      const key = profileRecordKey(r), other = rows.get(key);
+      if (!other) added.push(r);
+      else if (String(r.updatedAt || '') > String(other.updatedAt || '')) rows.set(key, r);
+    });
+    out[type] = [...added, ...rows.values()].filter(r => !deleted.has(profileRecordKey(r)));
+  });
+  return out;
+}
+function profileFromCloudRow(row) {
+  const p = row.payload || {};
+  return {...p, id:p.id || row.id, coachId:row.coach_id || p.coachId || '', agentId:row.agent_id || p.agentId || '', name:row.agent_name || p.name || p.agentName || ''};
+}
+function canWriteAgentProfile(profile) {
+  if (qaIsWorkspaceAdmin) return true;
+  const own = findCoachDirectoryEntry(normalizeCoachIdentity(qaAuthUser?.email));
+  return !!own && String(profile?.coachId || '') === String(own.id);
+}
+// Ids seen in the cloud before: if one is gone now, the profile was removed there.
+const knownProfilesKey = () => 'qa_known_profiles_' + (sbConfig.workspaceId || 'default');
+function readKnownProfiles() {
+  try { return new Set(JSON.parse(localStorage.getItem(knownProfilesKey()) || '[]')); } catch (_) { return new Set(); }
+}
+function writeKnownProfiles(ids) {
+  try { localStorage.setItem(knownProfilesKey(), JSON.stringify([...ids])); } catch (_) {}
+}
+function syncAgentProfilesToSupabase(silent = false) {
+  const run = profileSyncQueue.then(() => pushChangedAgentProfiles(silent));
+  profileSyncQueue = run.catch(() => {});
+  return run;
+}
+async function pushChangedAgentProfiles(silent) {
   if (!sbClient || !qaAuthUser) return false;
   try {
+    if (!profileCloudLoaded && !(await loadAgentProfilesFromSupabase(true))) throw new Error('Could not read the saved profiles first.');
     const ws = sbConfig.workspaceId || 'default';
-    const isAdmin = appData.config.currentUserRole === 'Admin' || qaIsWorkspaceAdmin;
-    const email = normalizeCoachIdentity(qaAuthUser.email);
-    const ownCoach = findCoachDirectoryEntry(email);
-    const rows = (appData.agentProfiles || []).filter(p => isAdmin || (ownCoach && String(p.coachId || '') === String(ownCoach.id))).map(p => ({
-      id: String(p.id || p.agentId || 'profile-' + hashFingerprint(p.name || p.agentName || JSON.stringify(p))),
-      workspace_id: ws, coach_id: String(p.coachId || ''),
-      agent_id: String(p.agentId || p.agent_id || ''),
-      agent_name: String(p.name || p.agentName || p.agent_name || ''),
-      payload: p, updated_at: new Date().toISOString()
-    }));
-    if (rows.length) {
-      const {error} = await sbClient.from('qa_agent_performance_profiles').upsert(rows, {onConflict:'workspace_id,id'});
+    const changed = (appData.agentProfiles || []).filter(p => profileKey(p) && canWriteAgentProfile(p) &&
+      profileSig(p) !== profileSig(profileCloud.get(profileKey(p))));
+    let firstError = null;
+    for (let i = 0; i < changed.length; i += 100) {
+      const batch = changed.slice(i, i + 100);
+      // Read the rows again so anything added by someone else meanwhile is kept.
+      const {data, error} = await sbClient.from('qa_agent_performance_profiles').select('id,coach_id,agent_id,agent_name,payload').eq('workspace_id',ws).in('id', batch.map(profileKey));
       if (error) throw error;
+      const latest = new Map((data || []).map(row => [String(row.id), profileFromCloudRow(row)]));
+      const sent = batch.map(p => JSON.parse(JSON.stringify(mergeAgentProfile(p, latest.get(profileKey(p)), profileCloud.get(profileKey(p))))));
+      const toRow = p => ({
+        id: profileKey(p), workspace_id: ws, coach_id: String(p.coachId || ''),
+        agent_id: String(p.agentId || p.agent_id || ''),
+        agent_name: String(p.name || p.agentName || p.agent_name || ''),
+        payload: p, updated_at: new Date().toISOString()
+      });
+      const upsert = rows => sbClient.from('qa_agent_performance_profiles').upsert(rows, {onConflict:'workspace_id,id'});
+      const saved = [];
+      const result = await upsert(sent.map(toRow));
+      if (!result.error) saved.push(...sent);
+      // One rejected profile must not stop the others from being saved.
+      else for (const p of sent) {
+        const single = await upsert([toRow(p)]);
+        if (single.error) firstError = firstError || single.error; else saved.push(p);
+      }
+      const known = readKnownProfiles();
+      saved.forEach(p => {
+        const key = profileKey(p), current = (appData.agentProfiles || []).find(x => profileKey(x) === key);
+        if (current) Object.assign(current, mergeAgentProfile(current, p, profileCloud.get(key)));
+        profileCloud.set(key, p);
+        known.add(key);
+      });
+      writeKnownProfiles(known);
     }
+    if (changed.length) saveState({syncMeta:false});
+    if (firstError) throw firstError;
+    window._qaProfileSyncError = '';
     return true;
   } catch (err) {
+    window._qaProfileSyncError = err.message || String(err);
     console.warn('Agent performance profile sync failed:',err);
     if (!silent) showToast('Agent profile sync failed: ' + (err.message || err),'warning');
     return false;
@@ -9336,16 +9438,25 @@ async function loadAgentProfilesFromSupabase(silent = true) {
     const ws = sbConfig.workspaceId || 'default';
     const {data,error} = await sbClient.from('qa_agent_performance_profiles').select('id,coach_id,agent_id,agent_name,payload,updated_at').eq('workspace_id',ws);
     if (error) throw error;
-    const cloudRows = data || [];
-    if (!cloudRows.length) return true;
-    const byId = new Map((appData.agentProfiles || []).map(p => [String(p.id || p.agentId || p.agentName || p.name),p]));
-    cloudRows.forEach(row => {
-      if (!row.payload) return;
-      const key = String(row.payload.id || row.id || row.agent_id || row.agent_name);
-      byId.set(key, {...(byId.get(key)||{}), ...row.payload, id:row.payload.id || row.id, coachId:row.coach_id || row.payload.coachId || '', agentId:row.agent_id || row.payload.agentId || '', name:row.agent_name || row.payload.name || row.payload.agentName || ''});
+    const cloud = new Map((data || []).filter(row => row.payload).map(row => { const p = profileFromCloudRow(row); return [profileKey(p), p]; }));
+    const local = new Map((appData.agentProfiles || []).map(p => [profileKey(p), p]));
+    const known = readKnownProfiles();
+    const next = [];
+    cloud.forEach((p, key) => next.push(mergeAgentProfile(local.get(key), JSON.parse(JSON.stringify(p)), profileCloud.get(key))));
+    local.forEach((p, key) => {
+      if (!cloud.has(key) && !known.has(key) && canWriteAgentProfile(p)) next.push(p);
     });
-    appData.agentProfiles = [...byId.values()];
+    profileCloud.clear();
+    cloud.forEach((p, key) => { profileCloud.set(key, p); known.add(key); });
+    writeKnownProfiles(known);
+    profileCloudLoaded = true;
+    appData.agentProfiles = next;
     saveState({syncMeta:false});
+    // Upload records this browser holds that never reached the cloud.
+    if (next.some(p => canWriteAgentProfile(p) && unsentProfileRecords(p))) {
+      clearTimeout(window._qaProfileSyncTimer);
+      window._qaProfileSyncTimer = setTimeout(() => syncAgentProfilesToSupabase(true), 950);
+    }
     return true;
   } catch (err) {
     console.warn('Could not load agent performance profiles:',err);
@@ -9353,6 +9464,23 @@ async function loadAgentProfilesFromSupabase(silent = true) {
     return false;
   }
 }
+function unsentProfileRecords(profile) {
+  const cloud = profileCloud.get(profileKey(profile));
+  return PROFILE_RECORD_TYPES.some(type => {
+    const saved = new Set((cloud?.[type] || []).map(profileRecordKey));
+    return (profile[type] || []).some(r => !saved.has(profileRecordKey(r)));
+  });
+}
+async function confirmAgentRecordSaved(profileId, type, recordId) {
+  await syncAgentProfilesToSupabase(true);
+  const saved = (profileCloud.get(String(profileId))?.[type] || []).some(r => String(r.id) === String(recordId));
+  if (saved) return showToast('Agent record saved.');
+  const profile = (appData.agentProfiles || []).find(p => profileKey(p) === String(profileId));
+  const reason = window._qaProfileSyncError || (profile && !canWriteAgentProfile(profile)
+    ? 'this agent is not assigned to your coach profile' : 'no connection to the database');
+  showToast('Record is on this device only. Cloud save failed: ' + reason, 'error');
+}
+
 const _qaSaveStateWithDedicatedProfiles = saveState;
 saveState = function(options = {syncMeta:true}) {
   _qaSaveStateWithDedicatedProfiles(options);
@@ -9379,6 +9507,8 @@ removeAgentProfile = async function(agentId) {
   const profile = (appData.agentProfiles || []).find(p => String(p.id) === String(agentId));
   const profileId = String(profile?.id || agentId || '');
   _qaRemoveAgentProfileCloud(agentId);
+  if ((appData.agentProfiles || []).some(p => String(p.id) === String(agentId))) return; // cancelled
+  profileCloud.delete(profileId);
   if (sbClient && qaAuthUser && profileId) {
     const {error} = await sbClient.from('qa_agent_performance_profiles').delete().eq('workspace_id',sbConfig.workspaceId || 'default').eq('id',profileId);
     if (error) showToast('Profile removed locally, but cloud delete failed: ' + error.message,'warning');
@@ -9755,7 +9885,8 @@ renderProfilesView = function() {
   qaImportExistingAssociates();
   if(appData.config.currentUserRole==='Coach') {
     const coach=getActiveCoachContext()?.coach;
-    const allowed=new Set(qaAssociateDirectory().filter(a=>a.isActive!==false && a.showInPerformanceProfiles!==false && String(a.coachId||'')===String(coach?.id||'')).map(a=>normalizeCoachIdentity(a.name)));
+    const ownProfiles=new Set((appData.agentProfiles||[]).filter(p=>coach && String(p.coachId||'')===String(coach.id)).map(p=>normalizeCoachIdentity(p.name||p.agentName||p.agent_name)));
+    const allowed=new Set(qaAssociateDirectory().filter(a=>a.isActive!==false && a.showInPerformanceProfiles!==false && (String(a.coachId||'')===String(coach?.id||'') || ownProfiles.has(normalizeCoachIdentity(a.name)))).map(a=>normalizeCoachIdentity(a.name)));
     const original=appData.agentProfiles;
     appData.agentProfiles=(original||[]).filter(p=>allowed.has(normalizeCoachIdentity(p.name||p.agentName||p.agent_name)));
     try { return _qaRenderProfilesWithAssociateVisibility(); } finally { appData.agentProfiles=original; }
@@ -9823,14 +9954,16 @@ loadWorkspaceMetadataFromSupabase = async function(silent=true) {
     if(error) throw error;
     const cloud=data || {};
     // Do not retain admin-cached collections in a coach browser session.
-    appData.agentProfiles=[];
+    // Agent profiles are kept so records not yet uploaded survive a reload;
+    // loadAgentProfilesFromSupabase drops the ones this coach should not hold.
+    const keptProfiles=appData.agentProfiles||[];
     appData.associates=[];
     appData.teamRoster=Array.isArray(cloud.teamRoster)?cloud.teamRoster:[];
     appData.coachAssignments=Array.isArray(cloud.coachAssignments)?cloud.coachAssignments:[];
     appData.associateSchedule=Array.isArray(cloud.associateSchedule)?cloud.associateSchedule:[];
     appData.associateScheduleDates=Array.isArray(cloud.associateScheduleDates)?cloud.associateScheduleDates:[];
     const merged=mergeRecoveryCollections(appData,cloud);
-    appData=normalizeLoadedState({...appData,...merged,agentProfiles:[],teamRoster:appData.teamRoster,coachAssignments:appData.coachAssignments,teamWeeklyPlans:appData.teamWeeklyPlans,teamDailyTracker:appData.teamDailyTracker,associateSchedule:appData.associateSchedule,associateScheduleDates:appData.associateScheduleDates,rawEvaluations:appData.rawEvaluations||[],ataAudits:appData.ataAudits||[]});
+    appData=normalizeLoadedState({...appData,...merged,agentProfiles:keptProfiles,teamRoster:appData.teamRoster,coachAssignments:appData.coachAssignments,teamWeeklyPlans:appData.teamWeeklyPlans,teamDailyTracker:appData.teamDailyTracker,associateSchedule:appData.associateSchedule,associateScheduleDates:appData.associateScheduleDates,rawEvaluations:appData.rawEvaluations||[],ataAudits:appData.ataAudits||[]});
     appData.config.currentUserRole=signedInRole;
     await loadAgentProfilesFromSupabase(silent);
     await qaLoadAssociates(silent);
@@ -9965,11 +10098,13 @@ renderTeamDistribution = function() {
 // Source records are counted by stable record IDs, not array length of plans,
 // so editing the same audit/coaching session cannot double count it.
 function deleteAgentDevelopmentRecord(agentId, type, recordId) {
-  const agent = (appData.agentProfiles || []).find(p => String(p.id) === String(agentId));
+  const agent = agentRecordOwner(agentId, type, recordId);
+  if (agent && !canWriteAgentProfile(agent)) return showToast('This record was added by another coach. Only they or an Admin can delete it.', 'warning');
   if (!agent || !['coaching','insights','qip','actions'].includes(type)) return;
   if (!confirm('Delete this individual ' + type.replace(/s$/,'') + ' record? This cannot be undone.')) return;
   const rows = Array.isArray(agent[type]) ? agent[type] : [];
   agent[type] = rows.filter(r => String(r.id) !== String(recordId));
+  agent.deletedRecordIds = [...new Set([...(agent.deletedRecordIds || []), String(recordId)])];
   agent.updatedAt = new Date().toISOString();
   saveState();
   if (typeof syncAgentProfilesToSupabase === 'function' && sbClient && qaAuthUser) syncAgentProfilesToSupabase(true);
